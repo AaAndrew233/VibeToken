@@ -10,6 +10,15 @@ protocol UsageSourceAdapter: Sendable {
     func watchTargets(now: Date) async throws -> UsageWatchTargets
 }
 
+protocol AgentQuotaSource: UsageSourceAdapter {
+    func discoverQuota() async -> Bool
+    func quotaAccounts(force: Bool) async -> [AgentQuotaAccount]
+}
+
+extension AgentQuotaSource {
+    func discoverQuota() async -> Bool { await discover() }
+}
+
 struct UsageWatchTargets: Sendable {
     let fileURLs: [URL]
     let directoryURLs: [URL]

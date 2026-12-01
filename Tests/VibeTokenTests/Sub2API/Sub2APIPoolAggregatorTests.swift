@@ -3,6 +3,30 @@ import XCTest
 @testable import VibeToken
 
 final class Sub2APIPoolAggregatorTests: XCTestCase {
+    func testCodexCardDistinguishesExhaustedUnknownAndDisconnectedRelay() {
+        let now = Date()
+        let reset = now.addingTimeInterval(3600)
+        let limited = account(id: 1, plan: "Plus", fiveHour: 100, sevenDay: 40, updatedAt: now,
+                              fiveHourResetAt: reset, sevenDayResetAt: reset)
+        let pool = Sub2APIPoolAggregator.aggregate(accounts: [limited], fetchedAt: now, staleAfter: 900)
+        let exhausted = CodexRelayQuota(status: .connected, snapshot: pool)
+        XCTAssertEqual(exhausted.snapshot?.displayedRemainingFraction, 0)
+        XCTAssertEqual(exhausted.snapshot?.effectiveCapacity.nextRecoveryAt, reset)
+        XCTAssertNil(exhausted.statusText(.english))
+        XCTAssertTrue(exhausted.needsAttention)
+
+        let missing = account(id: 2, plan: "Plus", fiveHour: nil, sevenDay: nil, updatedAt: nil)
+        let incomplete = CodexRelayQuota(status: .connected, snapshot: Sub2APIPoolAggregator.aggregate(
+            accounts: [limited, missing], fetchedAt: now, staleAfter: 900))
+        XCTAssertNil(incomplete.snapshot?.displayedRemainingFraction)
+        XCTAssertNotNil(incomplete.statusText(.english))
+
+        let disconnected = CodexRelayQuota(status: .disconnected, snapshot: pool)
+        XCTAssertNil(disconnected.snapshot)
+        XCTAssertEqual(disconnected.statusText(.english), Localizer.text(.notConfigured, language: .english))
+        XCTAssertNotNil(CodexRelayQuota(status: .failed(.requestTimedOut), snapshot: pool).statusText(.english))
+    }
+
     func testSkippedUnknownAccountDoesNotBlockTotalsOrChangeAccountCounts() throws {
         let now = Date()
         for schedulable in [false, true] {

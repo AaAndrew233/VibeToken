@@ -1,6 +1,6 @@
 import Foundation
 
-actor GitHubCopilotCLIUsageAdapter: UsageSourceAdapter {
+actor GitHubCopilotCLIUsageAdapter: AgentQuotaSource {
     private struct FileSignature: Equatable, Sendable {
         let size: UInt64
         let modificationDate: Date?
@@ -14,6 +14,10 @@ actor GitHubCopilotCLIUsageAdapter: UsageSourceAdapter {
     private let repository: UsageRepository
     private let sessionStateRoot: URL
     private var knownSignatures: [URL: FileSignature] = [:]
+    private var quotaCache = LocalQuotaTailCache()
+    private var quotaProfiles: [AgentQuotaAccount] = []
+
+    func quotaAccounts(force: Bool) async -> [AgentQuotaAccount] { quotaProfiles }
 
     init(
         configuration: AppConfiguration,
@@ -33,7 +37,9 @@ actor GitHubCopilotCLIUsageAdapter: UsageSourceAdapter {
 
     func ingestRecentSessions(now: Date) async throws {
         guard await discover() else { return }
-        for fileURL in eventFiles(now: now) {
+        let files = eventFiles(now: now)
+        quotaProfiles = quotaCache.accounts(files: Array(files.prefix(4)), kind: .copilot, profile: "copilot-local")
+        for fileURL in files {
             try Task.checkCancellation()
             guard let values = try? fileURL.resourceValues(forKeys: [
                 .fileSizeKey,

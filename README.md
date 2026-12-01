@@ -35,6 +35,7 @@ VibeToken is built for developers who use AI coding tools throughout the day and
 
 ## Features
 
+- The menu bar popover lists every detected agent, with remaining percentages, progress bars and the earliest reported reset where available. Open the dashboard to search agents, expand accounts or inspect the relay pool.
 - Automatic usage collection from 22 AI coding sources, with no simulated increments.
 - Codex continues collecting active sessions by file modification time, including sessions whose date directory is older than the lookback window.
 - Today, rolling 24-hour, 7-day, and 30-day totals and trends.
@@ -106,6 +107,29 @@ The build script creates an ad-hoc signed app at `dist/VibeToken.app`. It is sui
 - A public end-user release should use Developer ID signing, Apple notarization, and a versioned archive or DMG.
 
 ## Usage
+
+### Subscription quotas (source preview)
+
+The popover and dashboard follow the macOS appearance. In both light and dark modes, short windows use green bars and long windows use blue bars, with the window and percentage printed above each bar.
+
+The menu bar and dashboard show Codex relay capacity and automatically discover supported local quota sources. Sources that only report token counts appear in Usage details. GitHub Copilot CLI reads `assistant.usage` quota events, and Claude Code can report quota through its status line.
+
+On macOS, VibeToken detects Antigravity Desktop even without recent conversations. While Antigravity is running, VibeToken reads its local quota summary and shows the remaining percentage and reported reset time for each model group and window. “Active only” identifies the current desktop account. Refreshing after an account switch replaces that reading. Event-based sources update when their client reports another reading.
+
+The popover and dashboard also show two cloud usage cards. Each looks for its CLI on `PATH`, then in the user's `.local/bin`. A missing CLI or empty account list displays “Not configured”.
+
+- **Google Colab compute units** runs `colab-use usage-all --json` every eight minutes with a 15-second timeout. It shows pooled and per-account CU balances, burn rates and live instances. Either a positive rate or an active instance triggers a charging warning. Partial readings show coverage and use the reporting accounts' balances and baselines.
+- **Gemini API rotation pool** runs `gemini-use usage --json` on refresh with a five-second timeout. It shows locally recorded calls, estimated USD spend and monthly Pro grants. Expand to see each account's command mix, last call, and official billing and AI Studio spend links. Enter `YYYY-MM` for a previous month. Routing mode and last-used profile reflect the current configuration.
+
+VibeToken keeps display readings in memory. Authentication stays with the configured CLI. `CloudQuotaKit` exposes the CLI reader and JSON parser independently of the native macOS dashboard.
+
+**Codex · Relay** reads the same Sub2API pool as the Relay Capacity tab. It shows effective remaining capacity, available and eligible accounts, applicable 5-hour and 7-day balances, and the next reported recovery. Select the card to configure the relay or inspect individual accounts. Local Codex session logs still supply token and estimated cost statistics.
+
+The popover and dashboard share readings. Local subscription windows become pending after their reset or after one hour without an observation. Identified accounts contribute to counts. Unidentified readings are labeled as local profiles. Percentages remain separate when account capacities cannot be compared. Sub2API has its own account filters and capacity configuration.
+
+To connect Claude Code, use `/bin/sh "/Applications/VibeToken.app/Contents/Resources/VibeToken_VibeToken.bundle/claude-quota.sh"` as your `statusLine` command. The script uses `jq` and saves only the two quota windows and observation time locally. To preserve an existing status line, capture its input in your existing script and pass the same input to this command with its output redirected to `/dev/null`. For separate accounts, pass stable slots such as `account-1` and `account-2`, using the same slot for the same account. The default slot is an unidentified local profile.
+
+### Menu bar usage and settings
 
 1. Open VibeToken and click its menu bar item.
 2. Choose Today, 24H, 7D, or 30D.

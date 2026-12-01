@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-actor AntigravityUsageAdapter: UsageSourceAdapter {
+actor AntigravityUsageAdapter: AgentQuotaSource {
     nonisolated let sourceIdentifier = "antigravity"
     nonisolated let displayName = "Antigravity"
     nonisolated let accuracy = UsageAccuracy.exact
@@ -10,6 +10,7 @@ actor AntigravityUsageAdapter: UsageSourceAdapter {
     private let repository: UsageRepository
     private let homeDirectory: URL
     private let legacyClient: AntigravityLegacyClient
+    private let quotaReader: AntigravityQuotaReader
     private var knownSignatures: [URL: AntigravityFileSignature] = [:]
     private var lastLegacyAttemptAt: Date?
 
@@ -23,7 +24,12 @@ actor AntigravityUsageAdapter: UsageSourceAdapter {
         self.repository = repository
         self.homeDirectory = homeDirectory
         self.legacyClient = legacyClient
+        self.quotaReader = AntigravityQuotaReader(home: homeDirectory)
     }
+
+    func discoverQuota() async -> Bool { quotaReader.isInstalled }
+
+    func quotaAccounts(force: Bool) async -> [AgentQuotaAccount] { await quotaReader.accounts(force: force) }
 
     func discover() async -> Bool {
         !usageFiles(now: Date()).isEmpty

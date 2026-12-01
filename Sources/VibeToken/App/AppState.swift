@@ -4,6 +4,7 @@ import Observation
 @MainActor
 @Observable
 final class AppState {
+    let cloudQuotas: CloudQuotaMonitor
     private(set) var snapshot: TokenUsageSnapshot?
     private(set) var currentSessionSnapshot: TokenUsageSnapshot?
     private(set) var estimatedCost: MoneyAmount?
@@ -15,10 +16,15 @@ final class AppState {
     private(set) var toolDistribution: [UsageDistributionItem] = []
     private(set) var trendPoints: [UsageTrendPoint] = []
     private(set) var trendGranularity = UsageTrendGranularity.hourly
+    private(set) var agentQuotas: [AgentQuotaGroup] = []
+    private(set) var hasScannedAgentQuotas = false
+    @ObservationIgnored private var manualQuotaRefreshPending = false
     private(set) var sub2APIPoolSnapshot: Sub2APIPoolSnapshot?
     private(set) var sub2APIAccountCapacityOptions: [Sub2APIAccountCapacityOption] = []
     private(set) var sub2APIConnection: Sub2APIConnection?
     private(set) var sub2APIStatus = Sub2APIStatus.disconnected
+    var codexRelayQuota: CodexRelayQuota { .init(status: sub2APIStatus, snapshot: sub2APIPoolSnapshot) }
+    var agentQuotaCount: Int { agentQuotas.count + 1 } // Codex is supplied by the relay independently of local discovery.
     private(set) var sub2APILastError: Sub2APIError?
     private(set) var sub2APILastSuccessfulRefreshAt: Date?
     private(set) var pendingSub2APIMaskedEmail: String?
@@ -50,7 +56,7 @@ final class AppState {
             updateMenuBarText()
         }
     }
-    @ObservationIgnored private let ingestionCoordinator: UsageIngestionCoordinator
+    @ObservationIgnored private let ingestionCoordinator: any DashboardUsageReading
     @ObservationIgnored private let sub2APIPoolMonitor: Sub2APIPoolMonitor
     @ObservationIgnored private let refreshInterval: Duration
     @ObservationIgnored private let sub2APIRefreshInterval: Duration
@@ -75,13 +81,15 @@ final class AppState {
     private static let refreshModeKey = "refreshMode"
 
     init(
-        ingestionCoordinator: UsageIngestionCoordinator,
+        ingestionCoordinator: any DashboardUsageReading,
         sub2APIPoolMonitor: Sub2APIPoolMonitor,
         refreshInterval: Duration,
         sub2APIRefreshInterval: Duration,
         fileEventDebounceMilliseconds: Int,
-        costEstimator: CostEstimator
+        costEstimator: CostEstimator,
+        cloudQuotas: CloudQuotaMonitor = CloudQuotaMonitor()
     ) {
+        self.cloudQuotas = cloudQuotas
         self.ingestionCoordinator = ingestionCoordinator
         self.sub2APIPoolMonitor = sub2APIPoolMonitor
         self.refreshInterval = refreshInterval
@@ -107,6 +115,7 @@ final class AppState {
     func startMonitoring() {
         guard !isMonitoringStarted else { return }
         isMonitoringStarted = true
+        cloudQuotas.start()
         restartMonitoring()
         startSub2APIMonitoring()
     }
@@ -164,6 +173,7 @@ final class AppState {
     }
 
     func stopMonitoring() {
+        cloudQuotas.stop()
         isMonitoringStarted = false
         monitorTask?.cancel()
         monitorTask = nil
@@ -191,10 +201,20 @@ final class AppState {
 
     @discardableResult
     func refreshManually(refreshAccountCredentials: Bool) async -> Bool {
+        cloudQuotas.refresh(.colab, force: true)
+        cloudQuotas.refresh(.gemini, force: true)
+        manualQuotaRefreshPending = true
+        return await refreshUsageAndRelay(refreshAccountCredentials: refreshAccountCredentials)
+    }
+
+    private func refreshUsageAndRelay(refreshAccountCredentials: Bool) async -> Bool {
         guard refreshAccountCredentials, sub2APIConnection != nil else {
             return await refresh(forceRemote: true)
         }
-        guard sub2APIRefreshTask == nil, !sub2APIStatus.isBusy else { return false }
+        guard sub2APIRefreshTask == nil, !sub2APIStatus.isBusy else {
+            await refreshDiscoveredQuotas()
+            return false
+        }
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return false }
@@ -218,13 +238,20 @@ final class AppState {
         sub2APIRefreshTask = task
         let didRefreshSub2API = await task.value
         sub2APIRefreshTask = nil
-        guard didRefreshSub2API else { return false }
+        guard didRefreshSub2API else {
+            await refreshDiscoveredQuotas()
+            return false
+        }
 
         return await refresh(forceRemote: false)
     }
 
     @discardableResult
     func refresh(forceRemote: Bool = false) async -> Bool {
+        if isMonitoringStarted {
+            cloudQuotas.refresh(.gemini)
+            cloudQuotas.refresh(.colab)
+        }
         if forceRemote {
             forceRemoteRefreshRequestedWhileBusy = true
         }
@@ -258,6 +285,14 @@ final class AppState {
 
     func text(_ key: CopyKey) -> String {
         Localizer.text(key, language: language)
+    }
+
+    private func refreshDiscoveredQuotas() async {
+        let force = manualQuotaRefreshPending
+        manualQuotaRefreshPending = false
+        let groups = await ingestionCoordinator.agentQuotaGroups(force: force).filter { $0.id != "codex" }
+        agentQuotas = groups.filter { !$0.accounts.isEmpty } + groups.filter { $0.accounts.isEmpty }
+        hasScannedAgentQuotas = true
     }
 
     func timeRangeTitle(_ range: UsageTimeRange? = nil) -> String {
@@ -624,11 +659,17 @@ final class AppState {
             if snapshot == nil {
                 sourceStatus = .loading
             }
-            try await ingestionCoordinator.ingestRecentSessions()
+            do {
+                try await ingestionCoordinator.ingestRecentSessions(now: Date())
+            } catch {
+                await refreshDiscoveredQuotas()
+                throw error
+            }
+            await refreshDiscoveredQuotas()
             currentSessionSnapshot = try await ingestionCoordinator.currentSnapshot()
             let didRefreshAggregation = await refreshAggregation()
             if refreshMode.usesFileEvents {
-                let targets = await ingestionCoordinator.watchTargets()
+                let targets = await ingestionCoordinator.watchTargets(now: Date())
                 fileObserver.watch(
                     fileURLs: targets.fileURLs,
                     directoryURLs: targets.directoryURLs
@@ -770,7 +811,7 @@ final class AppState {
             let range = selectedTimeRange
             let now = Date()
             let aggregation = try await ingestionCoordinator.aggregate(range: range, now: now)
-            let trend = try await ingestionCoordinator.trend(range: range, now: now)
+            let trend = try await ingestionCoordinator.trend(range: range, now: now, calendar: .current)
             guard selectedTimeRange == range else { return false }
             snapshot = aggregation.snapshot
             sessionCount = aggregation.sessionCount

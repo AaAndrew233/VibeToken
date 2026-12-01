@@ -1,6 +1,6 @@
 import Foundation
 
-actor ClaudeCodeUsageAdapter: UsageSourceAdapter {
+actor ClaudeCodeUsageAdapter: AgentQuotaSource {
     private struct FileSignature: Equatable, Sendable {
         let path: String
         let size: UInt64
@@ -29,6 +29,15 @@ actor ClaudeCodeUsageAdapter: UsageSourceAdapter {
     nonisolated let sourceIdentifier = "claude-code"
     nonisolated let displayName = "Claude Code"
     nonisolated let accuracy = UsageAccuracy.exact
+
+    func discoverQuota() async -> Bool {
+        FileUsageParser.isDirectory(configuration.applicationSupportDirectory.appendingPathComponent("ClaudeQuota"))
+            || !dataDirectories().isEmpty
+    }
+
+    func quotaAccounts(force: Bool) async -> [AgentQuotaAccount] {
+        ClaudeQuotaBridge.accounts(in: configuration.applicationSupportDirectory.appendingPathComponent("ClaudeQuota"))
+    }
 
     private let configuration: AppConfiguration
     private let repository: UsageRepository

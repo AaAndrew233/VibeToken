@@ -6,7 +6,7 @@ struct SettingsWindowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(state.text(.settingsDockStartup))
-                .font(.system(size: 16, weight: .semibold))
+                .font(InkType.section)
 
             VStack(spacing: 0) {
                 SettingsRow(title: state.text(.dockIcon)) {
@@ -32,15 +32,11 @@ struct SettingsWindowView: View {
                     .toggleStyle(.switch)
                 }
             }
-            .background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(.separator.opacity(0.45), lineWidth: 0.5)
-            }
+            .inkPanel()
         }
         .padding(24)
         .frame(width: 420, height: 220, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .foregroundStyle(QuotaInk.text).background(QuotaInk.paper).tint(QuotaInk.short)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             state.refreshLaunchAtLoginStatus()
         }
@@ -70,7 +66,7 @@ private struct SettingsRow<Control: View>: View {
                 if let detail {
                     Text(detail)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(QuotaInk.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

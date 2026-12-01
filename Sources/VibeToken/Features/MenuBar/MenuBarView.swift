@@ -11,18 +11,13 @@ struct MenuBarView: View {
     @State private var manualRefreshFeedback = ManualRefreshFeedback.idle
     @State private var showingSub2APIConnection = false
     @State private var showingRefreshConfirmation = false
+    @State private var showingUsageDetails = false
 
+    let onOpenDashboard: (QuotaPage) -> Void
     let onOpenSettings: () -> Void
     let onQuit: () -> Void
 
-    private let distributionColors: [Color] = [
-        Color(red: 0.18, green: 0.48, blue: 0.96),
-        Color(red: 0.10, green: 0.67, blue: 0.48),
-        Color(red: 0.96, green: 0.57, blue: 0.15),
-        Color(red: 0.92, green: 0.28, blue: 0.40),
-        Color(red: 0.53, green: 0.36, blue: 0.91),
-        Color(red: 0.10, green: 0.64, blue: 0.73)
-    ]
+    private let distributionColors = [QuotaInk.short, QuotaInk.long, QuotaInk.ochre, QuotaInk.plum, QuotaInk.iris, QuotaInk.clay]
 
     private var snapshot: TokenUsageSnapshot {
         state.snapshot ?? .empty
@@ -35,20 +30,22 @@ struct MenuBarView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     rangePicker
-                    Divider()
                     summary
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(state.language.quotaText("Agent 订阅", "Agent subscriptions")).font(InkType.section)
+                            Text("\(state.agentQuotaCount)").font(InkType.label).monospacedDigit().foregroundStyle(QuotaInk.plum)
+                            Spacer()
+                            Button(state.language.quotaText("打开驾驶舱 ↗", "Open dashboard ↗")) { onOpenDashboard(.agents) }
+                                .buttonStyle(.borderless)
+                        }
+                        Rectangle().fill(QuotaInk.rule).frame(height: 1).accessibilityHidden(true)
+                        AgentQuotaList(state: state, compact: true) { onOpenDashboard(.relay) }
+                    }.padding(.horizontal, 20).padding(.vertical, 12)
                     Divider()
-                    breakdown
-                    Divider()
-                    Sub2APIPoolSection(state: state) {
-                        showingSub2APIConnection = true
-                    }
-                    Divider()
-                    usageTrend
-                    Divider()
-                    distributions
-                    Divider()
-                    activity
+                    DisclosureGroup(state.language.quotaText("用量明细", "Usage details"), isExpanded: $showingUsageDetails) {
+                        breakdown; usageTrend; distributions; activity
+                    }.padding(.horizontal, 20).padding(.vertical, 12)
                 }
             }
             .scrollIndicators(.automatic)
@@ -56,7 +53,7 @@ struct MenuBarView: View {
             footer
         }
         .frame(width: 500, height: 720)
-        .background(.regularMaterial)
+        .foregroundStyle(QuotaInk.text).tint(QuotaInk.short).background(QuotaInk.paper)
         .onChange(of: state.selectedTimeRange) {
             hoveredTrendPoint = nil
             highlightedDistributionKey = nil
@@ -122,12 +119,7 @@ struct MenuBarView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "chart.bar.xaxis")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.blue)
-                .accessibilityHidden(true)
-            Text("VibeToken")
-                .font(.system(size: 15, weight: .semibold))
+            InkWordmark()
             Spacer()
             statusLabel
             Menu {
@@ -163,7 +155,7 @@ struct MenuBarView: View {
         case .online:
             HStack(spacing: 5) {
                 Text(state.text(.live))
-                Circle().fill(.green).frame(width: 7, height: 7)
+                Circle().fill(QuotaInk.short).frame(width: 7, height: 7)
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.secondary)
@@ -191,51 +183,47 @@ struct MenuBarView: View {
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(state.timeRangeTitle())
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(state.text(.totalTokens))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(state.timeRangeTitle()).font(InkType.row)
+                Text(state.text(.totalTokens)).font(InkType.label).foregroundStyle(QuotaInk.muted)
                 Spacer()
                 Text(state.text(.exact))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.teal)
+                    .font(InkType.label).foregroundStyle(QuotaInk.short)
             }
 
-            RollingTokenText(snapshot.totalTokens, locale: tokenLocale)
-                .font(.system(size: 46, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .animation(tokenAnimation, value: snapshot.totalTokens)
-                .lineLimit(1)
-                .minimumScaleFactor(0.62)
+            HStack(spacing: 8) {
+                RollingTokenText(snapshot.totalTokens, locale: tokenLocale)
+                    .font(InkType.figure(44))
+                    .animation(tokenAnimation, value: snapshot.totalTokens)
+                    .lineLimit(1).minimumScaleFactor(0.62)
+                Spacer(minLength: 0)
+                InkScreenTone()
+            }
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(state.text(.estimatedCost))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(QuotaInk.muted)
                 Text(state.estimatedCostText())
-                    .fontWeight(.semibold)
+                    .font(InkType.data)
                 Spacer()
                 if let coverage = state.costCoverageText() {
                     Text(coverage)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(InkType.label).foregroundStyle(QuotaInk.muted)
                 }
             }
-            .font(.system(size: 14))
+            .font(InkType.label)
         }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .inkPanel()
         .padding(.horizontal, 20)
-        .padding(.vertical, 18)
     }
 
     private var breakdown: some View {
         HStack(spacing: 0) {
-            metric(state.text(.cachedTokens), snapshot.cachedInputTokens, color: .teal)
-            metric(state.text(.input), snapshot.inputTokens, color: .blue)
-            metric(state.text(.output), snapshot.outputTokens, color: .purple)
+            metric(state.text(.cachedTokens), snapshot.cachedInputTokens, color: QuotaInk.short)
+            metric(state.text(.input), snapshot.inputTokens, color: QuotaInk.long)
+            metric(state.text(.output), snapshot.outputTokens, color: QuotaInk.iris)
             metric(state.text(.reasoning), snapshot.reasoningTokens, color: .secondary)
         }
         .padding(.vertical, 14)
@@ -302,7 +290,7 @@ struct MenuBarView: View {
                             x: .value("Time", point.bucketStart),
                             y: .value("Value", trendValue(point))
                         )
-                        .foregroundStyle(trendColor.gradient)
+                        .foregroundStyle(trendColor)
                         .cornerRadius(2)
                         .opacity(hoveredTrendPoint == nil || hoveredTrendPoint?.id == point.id ? 1 : 0.5)
                     }
@@ -770,7 +758,7 @@ struct MenuBarView: View {
     }
 
     private var trendColor: Color {
-        trendMetric == .tokens ? .blue : .teal
+        trendMetric == .tokens ? QuotaInk.long : QuotaInk.short
     }
 
     private func trendValue(_ point: UsageTrendPoint) -> Int64 {

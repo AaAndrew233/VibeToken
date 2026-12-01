@@ -217,7 +217,7 @@ private struct LanguageServer: Sendable {
     let csrfToken: String
 }
 
-private enum ProcessOutput {
+enum ProcessOutput {
     static func run(
         executable: String,
         arguments: [String],

@@ -1,6 +1,15 @@
 import Foundation
 
-actor UsageIngestionCoordinator {
+protocol DashboardUsageReading: Sendable {
+    func ingestRecentSessions(now: Date) async throws
+    func agentQuotaGroups(force: Bool) async -> [AgentQuotaGroup]
+    func currentSnapshot() async throws -> TokenUsageSnapshot?
+    func aggregate(range: UsageTimeRange, now: Date) async throws -> UsageAggregation
+    func trend(range: UsageTimeRange, now: Date, calendar: Calendar) async throws -> UsageTrendSeries
+    func watchTargets(now: Date) async -> UsageWatchTargets
+}
+
+actor UsageIngestionCoordinator: DashboardUsageReading {
     private struct DiscoveryCacheEntry: Sendable {
         let isAvailable: Bool
         let checkedAt: Date
@@ -52,6 +61,20 @@ actor UsageIngestionCoordinator {
         if discoveredSourceCount > 0, successfulSourceCount == 0, let firstError {
             throw firstError
         }
+    }
+
+    func agentQuotaGroups(force: Bool) async -> [AgentQuotaGroup] {
+        await Self.discoverQuotaGroups(in: sources, force: force)
+    }
+
+    static func discoverQuotaGroups(in sources: [any UsageSourceAdapter], force: Bool) async -> [AgentQuotaGroup] {
+        var groups: [AgentQuotaGroup] = []
+        for case let source as any AgentQuotaSource in sources {
+            guard await source.discoverQuota() else { continue }
+            let accounts = await source.quotaAccounts(force: force)
+            groups.append(.init(id: source.sourceIdentifier, name: source.displayName, supported: true, accounts: accounts))
+        }
+        return groups
     }
 
     func currentSnapshot() throws -> TokenUsageSnapshot? {

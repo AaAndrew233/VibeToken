@@ -1,6 +1,13 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+#if os(Windows)
+let package = Package(
+    name: "VibeToken",
+    products: [.library(name: "CloudQuotaKit", targets: ["CloudQuotaKit"])],
+    targets: [.target(name: "CloudQuotaKit"), .testTarget(name: "CloudQuotaKitTests", dependencies: ["CloudQuotaKit"])]
+)
+#else
 let package = Package(
     name: "VibeToken",
     defaultLocalization: "zh-Hans",
@@ -8,15 +15,19 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
+        .library(name: "CloudQuotaKit", targets: ["CloudQuotaKit"]),
         .executable(name: "VibeToken", targets: ["VibeToken"])
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.11.1")
     ],
     targets: [
+        .target(name: "CloudQuotaKit"),
+        .testTarget(name: "CloudQuotaKitTests", dependencies: ["CloudQuotaKit"]),
         .executableTarget(
             name: "VibeToken",
             dependencies: [
+                "CloudQuotaKit",
                 .product(name: "GRDB", package: "GRDB.swift")
             ],
             path: "Sources/VibeToken",
@@ -26,6 +37,7 @@ let package = Package(
         .testTarget(
             name: "VibeTokenTests",
             dependencies: [
+                "CloudQuotaKit",
                 "VibeToken",
                 .product(name: "GRDB", package: "GRDB.swift")
             ],
@@ -33,3 +45,4 @@ let package = Package(
         )
     ]
 )
+#endif

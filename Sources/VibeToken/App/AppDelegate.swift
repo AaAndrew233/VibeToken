@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private let outsideClickMonitor = OutsideClickMonitor()
     private var visualTestWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var quotaWindow: NSWindow?
     private var state: AppState?
     private var menuBarSummaryAnimator: MenuBarSummaryAnimator?
     private var wakeObserver: NSObjectProtocol?
@@ -193,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.contentViewController = NSHostingController(
             rootView: MenuBarView(
                 state: state,
+                onOpenDashboard: { [weak self] in self?.showQuotaWindow($0) },
                 onOpenSettings: { [weak self] in
                     self?.showSettingsWindow()
                 },
@@ -224,6 +226,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         outsideClickMonitor.stop()
         guard popover.isShown else { return }
         popover.performClose(sender)
+    }
+
+    private func showQuotaWindow(_ page: QuotaPage) {
+        guard let state else { return }
+        closePopover(nil)
+        let window = quotaWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1096, height: 724),
+                                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = state.language.quotaText("额度驾驶舱", "Quota dashboard")
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: QuotaDashboardView(state: state, page: page))
+        window.contentMinSize = NSSize(width: 830, height: 510)
+        if quotaWindow == nil { window.setContentSize(NSSize(width: 1096, height: 724)); window.center() }
+        quotaWindow = window
+        window.delegate = self
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func showSettingsWindow() {
@@ -272,6 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow else { return }
+        if closingWindow === quotaWindow { quotaWindow = nil }
         if closingWindow === settingsWindow {
             settingsWindow = nil
         }
@@ -322,6 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         window.contentViewController = NSHostingController(
             rootView: MenuBarView(
                 state: state,
+                onOpenDashboard: { [weak self] in self?.showQuotaWindow($0) },
                 onOpenSettings: { [weak self] in
                     self?.showSettingsWindow()
                 },

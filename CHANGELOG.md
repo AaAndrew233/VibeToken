@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added Google Colab compute-unit and Gemini API Pro-grant cards to the quota dashboard and menu bar. Both support per-account details. Colab alerts on live billing, and Gemini shows monthly local estimates with official billing links.
+
+- Added a native quota dashboard and a scrollable menu bar list for every detected agent. Both show account coverage, per-window balances and reset times. The relay pool has a dedicated tab with account details and existing capacity configuration.
+- The Codex quota card shows the Sub2API relay pool in both views and opens its account details. Local Codex sessions continue to supply token and cost statistics.
+- Added local Copilot quota event readings and an optional Claude Code status line bridge. Expired local windows display a pending state until a fresh reading arrives.
+- Quota discovery now works independently of usage history. Both quota views prioritize sources with readings. Antigravity Desktop supplies model-group limits and reset times through its running local service.
+
+### Changed
+
+- Restyled the menu bar popover, quota dashboard, relay account table and Settings with manhwa-inspired panel borders, clearer numerical hierarchy and a softer night palette.
+
 ### Fixed
 
 - Persisted Dock and launch-at-login choices in a fixed preferences domain across bundled and development launches, with migration that preserves newer settings. Kept launch-at-login choices when macOS registration fails, restored saved choices on startup without duplicate registration, and displayed pending approval or registration failures in Settings.
