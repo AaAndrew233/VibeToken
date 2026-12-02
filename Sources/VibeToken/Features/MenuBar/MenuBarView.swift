@@ -73,16 +73,15 @@ struct MenuBarView: View {
 
                     Sub2APIConnectionView(
                         state: state,
-                        isPresented: $showingSub2APIConnection
+                        isPresented: $showingSub2APIConnection,
+                        compact: true
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(InkFrame())
                     .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(.white.opacity(0.22), lineWidth: 1)
+                        InkFrame().stroke(QuotaInk.rule, lineWidth: 1)
                             .allowsHitTesting(false)
                     }
-                    .shadow(color: .black.opacity(0.22), radius: 24, y: 10)
-                    .padding(28)
+                    .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
                 }
                 .transition(.opacity)
                 .zIndex(10)

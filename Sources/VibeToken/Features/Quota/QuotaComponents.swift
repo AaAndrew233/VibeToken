@@ -33,6 +33,7 @@ struct QuotaMeter: View {
     let percent: Double?
     let longWindow: Bool
     let language: AppLanguage
+    var lowBalanceColor: Color? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -43,7 +44,7 @@ struct QuotaMeter: View {
                     percent.map { ($0 / 100).formatted(.percent.precision(.fractionLength(0...1))) }
                         ?? language.quotaText("待更新", "Pending")
                 )
-                .font(InkType.data).fixedSize()
+                .font(InkType.data).foregroundStyle(lowBalanceColor ?? QuotaInk.text).fixedSize()
             }.font(InkType.label)
             if let percent {
                 ProgressView(value: min(100, max(0, percent)), total: 100)

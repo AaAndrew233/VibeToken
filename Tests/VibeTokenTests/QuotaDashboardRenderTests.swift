@@ -93,6 +93,16 @@ final class QuotaDashboardRenderTests: XCTestCase {
             try capture(
                 SettingsWindowView(state: state), width: 420, height: 220, scheme: scheme,
                 output: output?.appendingPathComponent("settings-\(suffix).png"))
+            for compact in [true, false] {
+                let width: CGFloat = compact ? 468 : 600
+                let sheet = Sub2APIConnectionView(state: state, isPresented: .constant(true), compact: compact)
+                XCTAssertEqual(NSHostingView(rootView: sheet).fittingSize.width, width, accuracy: 1)
+                try capture(sheet, width: width, height: 560, scheme: scheme,
+                            output: output?.appendingPathComponent("account-\(compact ? "menu" : "dashboard")-\(suffix).png"))
+            }
+            let unavailable = Sub2APIConnectionView(state: state, isPresented: .constant(true), compact: true, initialTab: .unavailable)
+            try capture(unavailable, width: 468, height: 560, scheme: scheme,
+                        output: output?.appendingPathComponent("unavailable-account-menu-\(suffix).png"))
         }
     }
 

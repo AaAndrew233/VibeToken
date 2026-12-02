@@ -3,6 +3,7 @@ import SwiftUI
 struct Sub2APIConnectionView: View {
     @Bindable var state: AppState
     @Binding var isPresented: Bool
+    var compact = false
 
     @State private var serverURL = ""
     @State private var email = ""
@@ -12,25 +13,29 @@ struct Sub2APIConnectionView: View {
     @State private var selectedTiers: [Int64: Sub2APICapacityTier] = [:]
     @State private var selectedProPlans: [Int64: Sub2APIProPlan] = [:]
     @State private var initializedCapacityIDs: Set<Int64> = []
-    @State private var selectedCapacityTab = CapacityTab.available
+    @State private var selectedCapacityTab: CapacityTab
+    @State private var showsCapacityHint = false
 
-    private enum CapacityTab {
+    enum CapacityTab {
         case available
         case unavailable
     }
 
-    private enum TableLayout {
-        static let planWidth: CGFloat = 98
-        static let quotaWidth: CGFloat = 120
-        static let multiplierWidth: CGFloat = 82
-        static let trailingWidth: CGFloat = planWidth + quotaWidth + multiplierWidth + 16
+    init(state: AppState, isPresented: Binding<Bool>, compact: Bool = false, initialTab: CapacityTab = .available) {
+        self.state = state
+        _isPresented = isPresented
+        self.compact = compact
+        _selectedCapacityTab = State(initialValue: initialTab)
     }
+
+    private var quotaWidth: CGFloat { compact ? 180 : 220 }
+    private var weightWidth: CGFloat { compact ? 82 : 100 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
 
-            Divider()
+            Rectangle().fill(QuotaInk.rule).frame(height: 1).accessibilityHidden(true)
 
             Group {
                 if case .requiresTwoFactor(let maskedEmail) = state.sub2APIStatus {
@@ -42,28 +47,29 @@ struct Sub2APIConnectionView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(.horizontal, compact ? 16 : 20)
+            .padding(.vertical, state.sub2APIConnection == nil ? 20 : 12)
 
             if let error = state.sub2APILastError {
                 Label(error.message(language: state.language), systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(QuotaInk.clay)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 14)
             }
 
-            Spacer(minLength: 0)
-
             if state.sub2APIConnection != nil {
                 connectedFooter
+            } else {
+                Spacer(minLength: 0)
             }
         }
         .frame(
-            width: state.sub2APIConnection == nil ? 420 : 528,
+            width: state.sub2APIConnection == nil ? 420 : (compact ? 468 : 600),
             height: state.sub2APIConnection == nil ? 350 : 560
         )
-        .background(.regularMaterial)
+        .foregroundStyle(QuotaInk.text).background(QuotaInk.paper).tint(QuotaInk.short)
         .onAppear {
             serverURL = state.sub2APIConnection?.baseURL.absoluteString ?? ""
             email = state.sub2APIConnection?.email ?? ""
@@ -91,17 +97,25 @@ struct Sub2APIConnectionView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(verbatim: "Sub2API")
+                        .font(InkType.label.bold()).foregroundStyle(QuotaInk.paper)
+                        .padding(.leading, 7).padding(.trailing, 12).padding(.vertical, 2)
+                        .background { InkFrame().fill(QuotaInk.text) }
+                    if state.sub2APIConnection != nil {
+                        let count = state.sub2APIAccountCapacityOptions.count
+                        Text(state.language.quotaText("\(count) 个账号", count == 1 ? "1 account" : "\(count) accounts"))
+                            .font(InkType.label).monospacedDigit().foregroundStyle(QuotaInk.muted)
+                    }
+                }
                 Text(state.text(
                     state.sub2APIConnection == nil
                         ? .configureConnection
                         : .configureAccountCapacity
                 ))
-                    .font(.system(size: 17, weight: .semibold))
-                Text(headerSubtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(InkType.pageTitle).accessibilityAddTraits(.isHeader)
             }
             Spacer()
             Button {
@@ -109,10 +123,9 @@ struct Sub2APIConnectionView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(.quaternary.opacity(0.7), in: Circle())
-                    .contentShape(Circle())
+                    .foregroundStyle(QuotaInk.muted)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
@@ -120,16 +133,8 @@ struct Sub2APIConnectionView: View {
             .help(state.text(.cancel))
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-    }
-
-    private var headerSubtitle: String {
-        guard state.sub2APIConnection != nil else { return "Sub2API" }
-        let count = state.sub2APIAccountCapacityOptions.count
-        guard count > 0 else { return "Sub2API" }
-        return state.language == .simplifiedChinese
-            ? "Sub2API · \(count) 个账号"
-            : "Sub2API · \(count) accounts"
+        .padding(.vertical, 12)
+        .background(alignment: .bottomTrailing) { InkScreenTone().opacity(0.7) }
     }
 
     private var loginForm: some View {
@@ -204,41 +209,46 @@ struct Sub2APIConnectionView: View {
     }
 
     private var capacityConfigurationForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(state.text(.capacityConfigurationHint), systemImage: "info.circle")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Picker("", selection: $selectedCapacityTab) {
-                Text("\(state.text(.availableAccountTab)) \(availableCapacityOptions.count)")
-                    .tag(CapacityTab.available)
-                Text("\(state.text(.unavailableAccountTab)) \(unavailableCapacityOptions.count)")
-                    .tag(CapacityTab.unavailable)
+        let available = state.sub2APIAccountCapacityOptions.filter(\.isAvailableForDisplay)
+        let unavailable = state.sub2APIAccountCapacityOptions.filter { !$0.isAvailableForDisplay }
+        let visible = selectedCapacityTab == .available ? available : unavailable
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 4) {
+                capacityTab(.available, title: state.text(.availableAccountTab), count: available.count)
+                capacityTab(.unavailable, title: state.text(.unavailableAccountTab), count: unavailable.count)
+                Spacer()
+                Button { showsCapacityHint.toggle() } label: {
+                    Image(systemName: "info.circle").frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain).foregroundStyle(QuotaInk.muted)
+                .accessibilityLabel(state.language.quotaText("套餐与估算倍数说明", "About plans and weights"))
+                .help(state.text(.capacityConfigurationHint))
+                .popover(isPresented: $showsCapacityHint) {
+                    Text(state.text(.capacityConfigurationHint)).font(InkType.label)
+                        .padding(12).frame(width: 240, alignment: .leading)
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
 
             VStack(spacing: 0) {
                 capacityTableHeader
                 Divider()
 
-                if visibleCapacityOptions.isEmpty {
+                if visible.isEmpty {
                     HStack(spacing: 9) {
                         if state.sub2APIStatus.isBusy {
                             ProgressView().controlSize(.small)
                         }
                         Text(emptyCapacityTabText)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(QuotaInk.muted)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(visibleCapacityOptions) { option in
+                            ForEach(visible) { option in
                                 capacityRow(option)
-                                if option.id != visibleCapacityOptions.last?.id {
-                                    Divider().padding(.leading, 10)
+                                if option.id != visible.last?.id {
+                                    Divider().padding(.horizontal, 12)
                                 }
                             }
                         }
@@ -246,52 +256,37 @@ struct Sub2APIConnectionView: View {
                     .scrollIndicators(.visible)
                 }
             }
-            .frame(minHeight: 250, idealHeight: 310, maxHeight: 310)
-            .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(.separator.opacity(0.55), lineWidth: 0.5)
-            }
+            .frame(maxHeight: .infinity)
+            .inkPanel()
         }
+    }
+
+    private func capacityTab(_ tab: CapacityTab, title: String, count: Int) -> some View {
+        let selected = selectedCapacityTab == tab
+        return Button { selectedCapacityTab = tab } label: {
+            HStack(spacing: 6) {
+                Text(title).font(InkType.label)
+                Text(count.formatted()).font(InkType.data)
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .foregroundStyle(selected ? QuotaInk.paper : QuotaInk.muted)
+            .background { if selected { InkFrame().fill(QuotaInk.text) } }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var capacityTableHeader: some View {
         HStack(spacing: 12) {
-            Text(state.text(.account))
+            Text("\(state.text(.account)) / \(state.text(.detectedPlan))")
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 8) {
-                Text(state.text(.detectedPlan))
-                    .frame(width: TableLayout.planWidth, alignment: .leading)
-                Text(state.text(.remainingCapacity))
-                    .frame(width: TableLayout.quotaWidth, alignment: .leading)
-                Text(state.text(.capacityType))
-                    .frame(width: TableLayout.multiplierWidth, alignment: .leading)
-            }
-            .frame(width: TableLayout.trailingWidth, alignment: .leading)
+            Text(state.text(.remainingCapacity)).frame(width: quotaWidth, alignment: .leading)
+            Text(state.text(.capacityType)).frame(width: weightWidth, alignment: .leading)
         }
-        .font(.system(size: 10, weight: .semibold))
-        .foregroundStyle(.secondary)
+        .font(InkType.label).foregroundStyle(QuotaInk.muted)
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .background(.quaternary.opacity(0.42))
-    }
-
-    private var availableCapacityOptions: [Sub2APIAccountCapacityOption] {
-        state.sub2APIAccountCapacityOptions.filter(\.isAvailableForDisplay)
-    }
-
-    private var unavailableCapacityOptions: [Sub2APIAccountCapacityOption] {
-        state.sub2APIAccountCapacityOptions.filter { !$0.isAvailableForDisplay }
-    }
-
-    private var visibleCapacityOptions: [Sub2APIAccountCapacityOption] {
-        switch selectedCapacityTab {
-        case .available:
-            availableCapacityOptions
-        case .unavailable:
-            unavailableCapacityOptions
-        }
     }
 
     private var emptyCapacityTabText: String {
@@ -308,20 +303,16 @@ struct Sub2APIConnectionView: View {
 
     private func capacityRow(_ option: Sub2APIAccountCapacityOption) -> some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(option.displayName ?? "\(state.text(.account)) #\(option.accountID)")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(InkType.row)
                     .lineLimit(1)
                     .help(option.displayName ?? "\(state.text(.account)) #\(option.accountID)")
                 if option.runtimeStatus != .available {
                     accountRuntimeBadge(option)
                 } else if option.quotaStatus.isExhausted {
-                    runtimeBadge(state.text(.accountQuotaExhausted), color: .orange)
+                    runtimeBadge(state.text(.accountQuotaExhausted), color: QuotaInk.ochre)
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 8) {
                 if isDetectedPro(option) {
                     Picker("", selection: Binding(
                         get: { selectedProPlans[option.accountID] },
@@ -336,22 +327,20 @@ struct Sub2APIConnectionView: View {
                     .pickerStyle(.menu)
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: TableLayout.planWidth, alignment: .leading)
+                    .fixedSize()
                     .disabled(state.sub2APIStatus.isBusy)
                     .accessibilityLabel(state.text(.detectedPlan))
                 } else {
                     Text(option.detectedPlan)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.secondary.opacity(0.08), in: Capsule())
-                        .frame(width: TableLayout.planWidth, alignment: .leading)
+                        .font(InkType.label).foregroundStyle(QuotaInk.muted)
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-                accountQuotaView(option.quotaPresentation)
-                    .frame(width: TableLayout.quotaWidth, alignment: .leading)
+            accountQuotaView(option.quotaPresentation)
+                .frame(width: quotaWidth, alignment: .leading)
 
+            Group {
                 if isDetectedPro(option) {
                     Picker("", selection: capacitySelectionBinding(for: option)) {
                         Text(state.language == .simplifiedChinese ? "未设置" : "Not set")
@@ -365,8 +354,7 @@ struct Sub2APIConnectionView: View {
                     .pickerStyle(.menu)
                     .labelsHidden()
                     .controlSize(.small)
-                    .tint(selectedTiers[option.accountID] == nil ? .orange : .accentColor)
-                    .frame(width: TableLayout.multiplierWidth, alignment: .leading)
+                    .tint(selectedTiers[option.accountID] == nil ? QuotaInk.ochre : QuotaInk.short)
                     .disabled(state.sub2APIStatus.isBusy)
                     .accessibilityLabel(state.text(.capacityType))
                 } else {
@@ -381,18 +369,18 @@ struct Sub2APIConnectionView: View {
                     .pickerStyle(.menu)
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: TableLayout.multiplierWidth, alignment: .leading)
                     .disabled(state.sub2APIStatus.isBusy)
                     .accessibilityLabel(state.text(.capacityType))
                 }
             }
-            .frame(width: TableLayout.trailingWidth, alignment: .leading)
+            .frame(width: weightWidth, alignment: .leading)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: quotaRowHeight(option.quotaPresentation))
+        .padding(.vertical, 10)
+        .frame(minHeight: 64)
         .background(
             isUnconfiguredPro(option)
-                ? Color.orange.opacity(0.055)
+                ? QuotaInk.ochre.opacity(0.08)
                 : Color.clear
         )
     }
@@ -403,11 +391,11 @@ struct Sub2APIConnectionView: View {
         case .available:
             EmptyView()
         case .rateLimited:
-            runtimeBadge(state.text(.accountRateLimited), color: .orange)
+            runtimeBadge(state.text(.accountRateLimited), color: QuotaInk.ochre)
         case .unavailable:
             runtimeBadge(
                 state.text(option.unavailableReason?.localizationKey ?? .accountUnavailable),
-                color: .red
+                color: QuotaInk.clay
             )
         }
     }
@@ -426,107 +414,36 @@ struct Sub2APIConnectionView: View {
     private func accountQuotaView(_ presentation: Sub2APIAccountQuotaPresentation) -> some View {
         switch presentation {
         case .weekly(let remaining, let resetAt):
-            VStack(alignment: .leading, spacing: 3) {
-                quotaInline(label: "7d", remainingPercent: remaining)
-                windowResetLine(label: "7d", date: resetAt)
-            }
-            .accessibilityElement(children: .combine)
+            windowMeter(weekly: true, remaining: remaining, reset: resetAt)
         case .current(
             let fiveHourRemainingPercent,
             let sevenDayRemainingPercent,
             let fiveHourResetAt,
             let sevenDayResetAt
         ):
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    quotaInline(label: "5h", remainingPercent: fiveHourRemainingPercent)
-                    quotaInline(label: "7d", remainingPercent: sevenDayRemainingPercent)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    windowResetLine(label: "5h", date: fiveHourResetAt)
-                    windowResetLine(label: "7d", date: sevenDayResetAt)
-                }
+            HStack(spacing: 12) {
+                windowMeter(weekly: false, remaining: fiveHourRemainingPercent, reset: fiveHourResetAt)
+                windowMeter(weekly: true, remaining: sevenDayRemainingPercent, reset: sevenDayResetAt)
             }
-            .accessibilityElement(children: .combine)
-            .help(
-                "\(state.text(.fiveHourWindow)) \(quotaText(fiveHourRemainingPercent)), "
-                    + "\(state.text(.sevenDayWindow)) \(quotaText(sevenDayRemainingPercent))"
-                    + resetHelp(
-                        fiveHourResetAt: fiveHourResetAt,
-                        sevenDayResetAt: sevenDayResetAt
-                    )
-            )
         case .stale:
-            VStack(alignment: .leading, spacing: 2) {
-                Text(state.text(.staleData))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
+            Text(state.text(.staleData)).font(InkType.label).foregroundStyle(QuotaInk.muted)
         case .unobserved:
-            VStack(alignment: .leading, spacing: 2) {
-                Text(state.text(.missingWindow))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
+            Text(state.text(.missingWindow)).font(InkType.label).foregroundStyle(QuotaInk.muted)
         }
     }
 
-    private func quotaInline(label: String, remainingPercent: Double) -> some View {
-        HStack(spacing: 3) {
-            Text(label)
-                .font(.system(size: 9, weight: .medium, design: .rounded))
-                .foregroundStyle(.tertiary)
-            Text(quotaText(remainingPercent))
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(quotaColor(remainingPercent))
+    private func windowMeter(weekly: Bool, remaining: Double, reset: Date?) -> some View {
+        let timestamp = Sub2APIQuotaResetFormatter.string(from: reset, language: state.language)
+        let resetText = "\(state.text(.resetsAt)) \(timestamp)"
+        return VStack(alignment: .leading, spacing: 5) {
+            QuotaMeter(title: weekly ? "7d" : "5h", percent: remaining, longWindow: weekly, language: state.language,
+                      lowBalanceColor: remaining <= 0 ? QuotaInk.clay : (remaining <= 20 ? QuotaInk.ochre : nil))
+            Label(timestamp, systemImage: "clock.arrow.circlepath")
+                .font(.caption2.monospacedDigit()).foregroundStyle(QuotaInk.muted)
+                .lineLimit(1).accessibilityLabel(resetText)
         }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func quotaText(_ remainingPercent: Double) -> String {
-        let rounded = remainingPercent.rounded()
-        if abs(remainingPercent - rounded) < 0.05 {
-            return "\(Int(rounded))%"
-        }
-        return String(format: "%.1f%%", remainingPercent)
-    }
-
-    private func quotaColor(_ remainingPercent: Double) -> Color {
-        if remainingPercent <= 0 { return .red }
-        if remainingPercent <= 20 { return .orange }
-        return .primary
-    }
-
-    private func accountResetText(_ date: Date?) -> String {
-        Sub2APIQuotaResetFormatter.string(from: date, language: state.language)
-    }
-
-    private func windowResetLine(label: String, date: Date?) -> some View {
-        Text("\(label) \(state.text(.resetsAt)) \(accountResetText(date))")
-            .font(.system(size: 9, weight: .medium, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-    }
-
-    private func resetSummary(
-        fiveHourResetAt: Date?,
-        sevenDayResetAt: Date?
-    ) -> String {
-        "\(state.text(.resetsAt)) 5h \(accountResetText(fiveHourResetAt))"
-            + " · 7d \(accountResetText(sevenDayResetAt))"
-    }
-
-    private func resetHelp(
-        fiveHourResetAt: Date?,
-        sevenDayResetAt: Date?
-    ) -> String {
-        ", \(resetSummary(fiveHourResetAt: fiveHourResetAt, sevenDayResetAt: sevenDayResetAt))"
-    }
-
-    private func quotaRowHeight(_ presentation: Sub2APIAccountQuotaPresentation) -> CGFloat {
-        presentation.showsResetTimes ? 72 : 50
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine).help(resetText)
     }
 
     private func capacitySelectionBinding(
@@ -562,7 +479,7 @@ struct Sub2APIConnectionView: View {
                         systemImage: "exclamationmark.circle.fill"
                     )
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(QuotaInk.ochre)
                 }
 
                 Button {
@@ -577,6 +494,7 @@ struct Sub2APIConnectionView: View {
                     submitLabel(state.text(.saveConfiguration))
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(QuotaInk.short)
                 .disabled(
                     state.sub2APIAccountCapacityOptions.isEmpty
                         || hasUnconfiguredProAccounts
@@ -584,7 +502,7 @@ struct Sub2APIConnectionView: View {
                 )
             }
             .padding(.horizontal, 20)
-            .frame(height: 56)
+            .frame(height: 52)
         }
     }
 

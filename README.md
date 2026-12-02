@@ -112,6 +112,8 @@ The build script creates an ad-hoc signed app at `dist/VibeToken.app`. It is sui
 
 The popover and dashboard follow the macOS appearance. In both light and dark modes, short windows use green bars and long windows use blue bars, with the window and percentage printed above each bar.
 
+In the account quota sheet, the plan appears under the account name and each window’s reset time sits below its bar. Weekly-only accounts show a single 7-day bar. Use the info button above the list for details about plans and estimated weights.
+
 The menu bar and dashboard show Codex relay capacity and automatically discover supported local quota sources. Sources that only report token counts appear in Usage details. GitHub Copilot CLI reads `assistant.usage` quota events, and Claude Code can report quota through its status line.
 
 On macOS, VibeToken detects Antigravity Desktop even without recent conversations. While Antigravity is running, VibeToken reads its local quota summary and shows the remaining percentage and reported reset time for each model group and window. “Active only” identifies the current desktop account. Refreshing after an account switch replaces that reading. Event-based sources update when their client reports another reading.

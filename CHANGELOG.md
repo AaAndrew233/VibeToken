@@ -13,6 +13,7 @@
 
 ### Changed
 
+- Restyled the Sub2API account quota sheet in the dashboard and menu bar. Plans sit under account names, and each reported window has a balance bar with its reset time below.
 - Restyled the menu bar popover, quota dashboard, relay account table and Settings with manhwa-inspired panel borders, clearer numerical hierarchy and a softer night palette.
 
 ### Fixed

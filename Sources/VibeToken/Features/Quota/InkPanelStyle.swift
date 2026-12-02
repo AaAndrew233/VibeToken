@@ -12,7 +12,7 @@ enum InkType {
     }
 }
 
-private struct InkFrame: Shape {
+struct InkFrame: Shape {
     func path(in rect: CGRect) -> Path {
         let cut = min(10, rect.width / 2, rect.height / 2)
         return Path { path in
