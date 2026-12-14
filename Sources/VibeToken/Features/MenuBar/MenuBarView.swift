@@ -40,7 +40,7 @@ struct MenuBarView: View {
                                 .buttonStyle(.borderless)
                         }
                         Rectangle().fill(QuotaInk.rule).frame(height: 1).accessibilityHidden(true)
-                        AgentQuotaList(state: state, compact: true) { onOpenDashboard(.relay) }
+                        AgentQuotaList(state: state, compact: true) { onOpenDashboard(.relay($0)) }
                     }.padding(.horizontal, 20).padding(.vertical, 12)
                     Divider()
                     DisclosureGroup(state.language.quotaText("用量明细", "Usage details"), isExpanded: $showingUsageDetails) {

@@ -1,9 +1,5 @@
 import SwiftUI
 
-extension AppLanguage {
-    func quotaText(_ chinese: String, _ english: String) -> String { self == .simplifiedChinese ? chinese : english }
-}
-
 enum QuotaInk {
     private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(
@@ -52,38 +48,6 @@ struct QuotaMeter: View {
                     .accessibilityHidden(true)
             }
         }.accessibilityElement(children: .combine)
-    }
-}
-
-extension AgentQuotaWindow {
-    func title(_ language: AppLanguage) -> String {
-        let period: String
-        switch minutes {
-        case 300: period = language.quotaText("5 小时", "5 hours")
-        case 10080: period = language.quotaText("7 天", "7 days")
-        case 1440: period = language.quotaText("24 小时", "24 hours")
-        case let m?: period = language.quotaText("\(m) 分钟", "\(m) min")
-        case nil: return bucket.replacingOccurrences(of: "_", with: " ")
-        }
-        switch bucket {
-        case "codex", "claude": return period
-        case "gemini-5h", "gemini-weekly": return "Gemini · \(period)"
-        case "3p-5h", "3p-weekly": return "Claude / GPT · \(period)"
-        default: return "\(bucket) · \(period)"
-        }
-    }
-}
-
-extension AgentQuotaAccount {
-    var isActiveAntigravityProfile: Bool { !identified && id == AntigravityQuotaReader.currentProfileID }
-
-    func label(index: Int, language: AppLanguage) -> String {
-        if isActiveAntigravityProfile { return language.quotaText("当前桌面账号", "Active desktop account") }
-        if identified {
-            let number = id.hasPrefix("account-") ? String(id.dropFirst(8)) : String(index + 1)
-            return language.quotaText("账号 \(number)", "Account \(number)")
-        }
-        return language.quotaText("本地配置 \(index + 1)", "Profile \(index + 1)")
     }
 }
 

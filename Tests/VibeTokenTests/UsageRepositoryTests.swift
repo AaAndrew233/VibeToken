@@ -122,6 +122,41 @@ final class UsageRepositoryTests: XCTestCase {
         XCTAssertEqual(estimate.micros, 8_160_020)
     }
 
+    func testHaikuPricesIndividualPromptsIncludingCacheInOverviewAndTrend() throws {
+        let repository = UsageRepository(database: try VibeTokenDatabase.inMemory())
+        let start = Date(timeIntervalSince1970: 2_600_000)
+        let end = start.addingTimeInterval(60)
+        let model = "anthropic/claude-haiku-5.5-batch"
+        func request(_ id: String, _ write: Int64) -> CodexUsageEvent {
+            CodexUsageEvent(
+                idempotencyKey: id, sessionIdentifier: "haiku-pricing", model: model, occurredAt: start,
+                counters: TokenUsageCounters(
+                    inputTokens: 80_000, cachedInputTokens: 10_000, cacheWriteTokens: write,
+                    outputTokens: 100, reasoningTokens: 0, totalTokens: 90_100 + write
+                )
+            )
+        }
+        let batch = CodexParseBatch(events: [
+            request("short-a", 10_000), request("short-b", 10_000), request("long", 10_001),
+            event(key: "gpt", session: "haiku-pricing", model: "gpt-6.3-astra", date: end, total: 100_001)
+        ], nextState: .initial, latestSnapshot: nil)
+        try persist(batch: batch, session: "haiku-pricing", repository: repository)
+        let overview = try repository.aggregate(source: nil, from: start, through: end)
+        let trend = try repository.trend(
+            source: nil, intervals: [.init(bucketStart: start, rangeStart: start, rangeEnd: end)], granularity: .hourly
+        )
+        XCTAssertEqual(overview.modelSnapshots.count, 2)
+        let bucket = try XCTUnwrap(trend.buckets.first)
+        for rows in [overview.pricingSnapshots, bucket.modelSnapshots] {
+            let haiku = rows.filter { $0.model == model }
+            XCTAssertEqual(haiku.count, 2)
+            XCTAssertEqual(haiku.first { $0.pricingContext == .short }?.totalTokens, 200_200)
+            XCTAssertEqual(haiku.first { $0.pricingContext == .long }?.totalTokens, 100_101)
+            XCTAssertEqual(rows.first { $0.model == "gpt-6.3-astra" }?.pricingContext, .short)
+            XCTAssertEqual(CostEstimator(catalog: .officialAPI).estimate(for: haiku)?.micros, 32_900)
+        }
+    }
+
     func testAggregatesModelAndToolBreakdownsAcrossSources() throws {
         let database = try VibeTokenDatabase.inMemory()
         let repository = UsageRepository(database: database)

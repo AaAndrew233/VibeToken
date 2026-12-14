@@ -468,6 +468,19 @@ struct UsageRepository: Sendable {
         }
     }
 
+    // 必须先按单次请求分档再求和。仅在两个阈值之间检查模型，兼容供应商前缀、点号版本和 Batch。
+    private static let pricingContextSQL: String = {
+        let prompt = "input_tokens + cached_input_tokens + cache_write_tokens"
+        let model = "('/' || replace(lower(trim(usage_events.model_id)), '.', '-'))"
+        return """
+            CASE WHEN \(prompt) <= \(PricingContext.haiku55LongContextThresholdTokens) THEN 'short'
+                 WHEN \(prompt) > \(PricingContext.longContextThresholdTokens) THEN 'long'
+                 WHEN \(model) GLOB '*/claude-haiku-5-5'
+                   OR \(model) GLOB '*/claude-haiku-5-5-batch' THEN 'long'
+                 ELSE 'short' END
+            """
+    }()
+
     func aggregate(source: String?, from startDate: Date, through endDate: Date) throws -> UsageAggregation {
         try database.writer.read { database in
             let rows = try Row.fetchAll(
@@ -476,8 +489,7 @@ struct UsageRepository: Sendable {
                     SELECT conversations.source_id AS source_id,
                            usage_sources.display_name AS source_display_name,
                            usage_events.model_id AS model_id,
-                           CASE WHEN input_tokens + cached_input_tokens + cache_write_tokens > ?
-                               THEN 'long' ELSE 'short' END AS pricing_context,
+                           \(Self.pricingContextSQL) AS pricing_context,
                            SUM(input_tokens) AS input_tokens,
                            SUM(cached_input_tokens) AS cached_input_tokens,
                            SUM(cache_write_tokens) AS cache_write_tokens,
@@ -504,13 +516,7 @@ struct UsageRepository: Sendable {
                     ORDER BY total_tokens DESC, conversations.source_id,
                              usage_events.model_id, pricing_context
                     """,
-                arguments: [
-                    PricingContext.longContextThresholdTokens,
-                    source,
-                    source,
-                    startDate,
-                    endDate
-                ]
+                arguments: [source, source, startDate, endDate]
             )
             let sessionCount = try Int.fetchOne(
                 database,
@@ -629,7 +635,7 @@ struct UsageRepository: Sendable {
                     index == intervals.indices.last ? 1 : 0
                 ]
             }
-            arguments += [PricingContext.longContextThresholdTokens, source, source]
+            arguments += [source, source]
 
             let rows = try Row.fetchAll(
                 database,
@@ -639,8 +645,7 @@ struct UsageRepository: Sendable {
                     )
                     SELECT buckets.bucket_index AS bucket_index,
                            usage_events.model_id AS model_id,
-                           CASE WHEN input_tokens + cached_input_tokens + cache_write_tokens > ?
-                               THEN 'long' ELSE 'short' END AS pricing_context,
+                           \(Self.pricingContextSQL) AS pricing_context,
                            SUM(input_tokens) AS input_tokens,
                            SUM(cached_input_tokens) AS cached_input_tokens,
                            SUM(cache_write_tokens) AS cache_write_tokens,

@@ -5,6 +5,7 @@ enum PricingContext: String, Equatable, Sendable {
     case long
 
     static let longContextThresholdTokens: Int64 = 272_000
+    static let haiku55LongContextThresholdTokens: Int64 = 100_000
 }
 
 struct TokenPriceRate: Equatable, Sendable {

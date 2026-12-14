@@ -2,7 +2,73 @@ import Foundation
 import XCTest
 @testable import VibeToken
 
+// Existing Codex-only fixtures have no Antigravity accounts.
+extension Sub2APIClientServing {
+    func fetchAntigravityQuota(baseURL: URL, pageSize: Int, maximumPages: Int, force: Bool) async throws -> [AntigravityRelayAccount] { [] }
+}
+
 final class Sub2APIClientTests: XCTestCase {
+    func testAntigravityRelayDiscoveryRequestsItsOwnPlatform() async throws {
+        let loader = StubLoader(responses: [
+            response(status: 200, body: #"{"code":0,"message":"ok","data":{"items":[],"total":0,"pages":1,"page":1,"page_size":20}}"#)
+        ])
+        let store = MemorySessionStore(session: .init(accessToken: "fixture", refreshToken: nil, expiresAt: nil))
+        let client = Sub2APIClient(loader: loader, sessionStore: store, requestTimeout: 1)
+        _ = try await client.fetchAntigravityQuota(baseURL: URL(fileURLWithPath: "/fixture"), pageSize: 20, maximumPages: 1, force: true)
+        let requests = await loader.requests()
+        let url = try XCTUnwrap(requests.first?.url)
+        let platform = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "platform" }
+        XCTAssertEqual(platform?.value, "antigravity")
+    }
+
+    func testAntigravityRelayReadsOnlyPhysicalPlatformAccountsAndPrefersGroupedWindows() async throws {
+        let page = #"""
+        {"code":0,"message":"ok","data":{"total":4,"page":1,"pages":1,"page_size":20,"items":[
+        {"id":3,"platform":"antigravity","name":"Pool A","status":"active","schedulable":true},
+        {"id":4,"platform":"antigravity","status":"active","schedulable":true,"parent_account_id":3},
+        {"id":5,"platform":"openai","status":"active","schedulable":true},
+        {"id":6,"platform":"antigravity","status":"disabled","schedulable":false}]}}
+        """#
+        let usage = #"""
+        {"code":0,"message":"ok","data":{"updated_at":"2026-12-09T01:00:00Z","antigravity_quota_groups":[
+        {"key":"gemini","name":"Gemini","windows":[{"window":"5h","utilization":12.5,"resets_at":"2026-12-09T04:00:00Z"},
+        {"window":"weekly","utilization":100},{"window":"weekly","utilization":3}]},
+        {"key":"argon","windows":[{"window":"5h","utilization":0}]}],
+        "antigravity_quota":{"duplicate-model":{"utilization":30}}}}
+        """#
+        let loader = StubLoader(responses: [response(status: 200, body: page), response(status: 200, body: usage)])
+        let client = Sub2APIClient(loader: loader, sessionStore: MemorySessionStore(session: .init(accessToken: "fixture", refreshToken: nil, expiresAt: nil)), requestTimeout: 1)
+        let accounts = try await client.fetchAntigravityQuota(baseURL: URL(fileURLWithPath: "/fixture"), pageSize: 20, maximumPages: 1, force: true)
+        XCTAssertEqual(accounts.map(\.id), [3, 6])
+        XCTAssertEqual(accounts[0].name, "Pool A")
+        XCTAssertEqual(accounts[0].windows.map(\.remaining), [87.5, 0, 100])
+        XCTAssertEqual(accounts[0].windows.map(\.minutes), [300, 10_080, 300])
+        XCTAssertEqual(accounts[0].windows.first?.reset, Sub2APIAccountPayload.parseDate("2026-12-09T04:00:00Z"))
+        XCTAssertEqual(accounts[1].runtime, .unavailable)
+        let requests = await loader.requests()
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests.last?.url?.path.hasSuffix("/3/usage") == true)
+        XCTAssertTrue(requests.last?.url?.query?.contains("force=true") == true)
+    }
+
+    func testAntigravityOldServerAndFailedSiblingDoNotProduceInventedWindows() async throws {
+        let page = #"""
+        {"code":0,"message":"ok","data":{"total":2,"page":1,"pages":1,"page_size":20,"items":[
+        {"id":1,"platform":"antigravity","status":"active","schedulable":true},
+        {"id":2,"platform":"antigravity","status":"active","schedulable":true}]}}
+        """#
+        let usage = #"{"code":0,"message":"ok","data":{"antigravity_quota":{"Model A":{"utilization":27,"reset_time":"2026-12-10T01:00:00Z"},"Bad":{"utilization":-1}}}}"#
+        let loader = StubLoader(responses: [response(status: 200, body: page), response(status: 200, body: usage), response(status: 404, body: "")])
+        let client = Sub2APIClient(loader: loader, sessionStore: MemorySessionStore(session: .init(accessToken: "fixture", refreshToken: nil, expiresAt: nil)), requestTimeout: 1)
+        let accounts = try await client.fetchAntigravityQuota(baseURL: URL(fileURLWithPath: "/fixture"), pageSize: 20, maximumPages: 1, force: false)
+        XCTAssertEqual(accounts.count, 2)
+        XCTAssertEqual(accounts.filter { $0.windows.isEmpty }.count, 1)
+        let windows = accounts.flatMap(\.windows)
+        XCTAssertEqual(windows.map(\.remaining), [73])
+        XCTAssertNil(windows.first?.minutes)
+        XCTAssertEqual(windows.first?.bucket, "Model A")
+    }
+
     func testProVariantsKeepTheirPlanAndAcceptManualWeights() throws {
         let cases: [(String, Sub2APIProPlan)] = [
             ("prolite", .pro100), (" PRO_LITE ", .pro100),

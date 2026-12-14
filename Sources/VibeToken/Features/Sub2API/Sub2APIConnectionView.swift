@@ -15,6 +15,9 @@ struct Sub2APIConnectionView: View {
     @State private var initializedCapacityIDs: Set<Int64> = []
     @State private var selectedCapacityTab: CapacityTab
     @State private var showsCapacityHint = false
+    @State private var showsAntigravity: Bool?
+
+    private var antigravitySelected: Bool { (showsAntigravity ?? state.prefersAntigravityRelay) && state.antigravityRelayQuota.isVisible }
 
     enum CapacityTab {
         case available
@@ -41,7 +44,16 @@ struct Sub2APIConnectionView: View {
                 if case .requiresTwoFactor(let maskedEmail) = state.sub2APIStatus {
                     twoFactorForm(maskedEmail: maskedEmail)
                 } else if state.sub2APIConnection != nil {
-                    capacityConfigurationForm
+                    VStack(alignment: .leading, spacing: 10) {
+                        if state.antigravityRelayQuota.isVisible {
+                            RelayPlatformPicker(antigravity: Binding(get: { antigravitySelected }, set: { showsAntigravity = $0 }), quota: state.antigravityRelayQuota)
+                        }
+                        if antigravitySelected {
+                            ScrollView { AntigravityRelayPanel(quota: state.antigravityRelayQuota, language: state.language) }
+                        } else {
+                            capacityConfigurationForm
+                        }
+                    }
                 } else {
                     loginForm
                 }
@@ -50,7 +62,7 @@ struct Sub2APIConnectionView: View {
             .padding(.horizontal, compact ? 16 : 20)
             .padding(.vertical, state.sub2APIConnection == nil ? 20 : 12)
 
-            if let error = state.sub2APILastError {
+            if !antigravitySelected, let error = state.sub2APILastError {
                 Label(error.message(language: state.language), systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(QuotaInk.clay)
@@ -105,7 +117,7 @@ struct Sub2APIConnectionView: View {
                         .padding(.leading, 7).padding(.trailing, 12).padding(.vertical, 2)
                         .background { InkFrame().fill(QuotaInk.text) }
                     if state.sub2APIConnection != nil {
-                        let count = state.sub2APIAccountCapacityOptions.count
+                        let count = state.sub2APIAccountCapacityOptions.count + state.antigravityRelayQuota.accounts.count
                         Text(state.language.quotaText("\(count) 个账号", count == 1 ? "1 account" : "\(count) accounts"))
                             .font(InkType.label).monospacedDigit().foregroundStyle(QuotaInk.muted)
                     }
@@ -473,7 +485,7 @@ struct Sub2APIConnectionView: View {
 
                 Spacer()
 
-                if unconfiguredProAccountCount > 0 {
+                if !antigravitySelected && unconfiguredProAccountCount > 0 {
                     Label(
                         "\(state.text(.unconfiguredCapacity)) \(unconfiguredProAccountCount)",
                         systemImage: "exclamationmark.circle.fill"
@@ -482,24 +494,26 @@ struct Sub2APIConnectionView: View {
                     .foregroundStyle(QuotaInk.ochre)
                 }
 
-                Button {
-                    Task {
-                        if await state.saveSub2APICapacitySelections(
-                            selectedTiers, proPlansByAccountID: selectedProPlans
-                        ) {
-                            isPresented = false
+                if !antigravitySelected {
+                    Button {
+                        Task {
+                            if await state.saveSub2APICapacitySelections(
+                                selectedTiers, proPlansByAccountID: selectedProPlans
+                            ) {
+                                isPresented = false
+                            }
                         }
+                    } label: {
+                        submitLabel(state.text(.saveConfiguration))
                     }
-                } label: {
-                    submitLabel(state.text(.saveConfiguration))
+                    .buttonStyle(.borderedProminent)
+                    .tint(QuotaInk.short)
+                    .disabled(
+                        state.sub2APIAccountCapacityOptions.isEmpty
+                            || hasUnconfiguredProAccounts
+                            || state.sub2APIStatus.isBusy
+                    )
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(QuotaInk.short)
-                .disabled(
-                    state.sub2APIAccountCapacityOptions.isEmpty
-                        || hasUnconfiguredProAccounts
-                        || state.sub2APIStatus.isBusy
-                )
             }
             .padding(.horizontal, 20)
             .frame(height: 52)

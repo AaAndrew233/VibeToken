@@ -7,6 +7,7 @@ protocol Sub2APIHTTPDataLoading: Sendable {
 extension URLSession: Sub2APIHTTPDataLoading {}
 
 protocol Sub2APIClientServing: Sendable {
+    func fetchAntigravityQuota(baseURL: URL, pageSize: Int, maximumPages: Int, force: Bool) async throws -> [AntigravityRelayAccount]
     func login(baseURL: URL, email: String, password: String) async throws -> Sub2APILoginResult
     func completeTwoFactor(baseURL: URL, tempToken: String, code: String) async throws -> Sub2APISession
     func fetchAccounts(baseURL: URL, pageSize: Int, maximumPages: Int) async throws -> [Sub2APIAccountPayload]
@@ -107,6 +108,11 @@ actor Sub2APIClient: Sub2APIClientServing {
     }
 
     func fetchAccounts(baseURL: URL, pageSize: Int, maximumPages: Int) async throws -> [Sub2APIAccountPayload] {
+        try await fetchAccounts(baseURL: baseURL, pageSize: pageSize, maximumPages: maximumPages, platform: "openai")
+            .filter { $0.platform == nil || $0.platform == "openai" }
+    }
+
+    private func fetchAccounts(baseURL: URL, pageSize: Int, maximumPages: Int, platform: String) async throws -> [Sub2APIAccountPayload] {
         var session = try await validSession(baseURL: baseURL)
         var accountOrder: [Int64] = []
         var accountsByID: [Int64: Sub2APIAccountPayload] = [:]
@@ -122,9 +128,8 @@ actor Sub2APIClient: Sub2APIClientServing {
                     queryItems: [
                         URLQueryItem(name: "page", value: String(page)),
                         URLQueryItem(name: "page_size", value: String(pageSize)),
-                        URLQueryItem(name: "platform", value: "openai"),
-                        URLQueryItem(name: "type", value: "oauth")
-                    ],
+                        URLQueryItem(name: "platform", value: platform)
+                    ] + (platform == "openai" ? [URLQueryItem(name: "type", value: "oauth")] : [URLQueryItem(name: "lite", value: "1")]),
                     accessToken: session.accessToken
                 )
                 for account in payload.items {
@@ -146,6 +151,60 @@ actor Sub2APIClient: Sub2APIClientServing {
             }
         }
         throw Sub2APIError.tooManyAccounts
+    }
+
+    func fetchAntigravityQuota(baseURL: URL, pageSize: Int, maximumPages: Int, force: Bool) async throws -> [AntigravityRelayAccount] {
+        let payloads = try await fetchAccounts(baseURL: baseURL, pageSize: pageSize, maximumPages: maximumPages, platform: "antigravity")
+            .filter { $0.platform == "antigravity" && $0.parentAccountID == nil }
+        let now = Date()
+        var accounts = payloads.map {
+            AntigravityRelayAccount(id: $0.id, name: $0.capacityDisplayName, runtime: $0.snapshot(now: now).runtimeStatus(at: now))
+        }
+        var indices = Array(payloads.indices.filter { payloads[$0].status == "active" })
+        guard !indices.isEmpty else { return accounts }
+        var session = try await validSession(baseURL: baseURL)
+        for authAttempt in 0..<2 {
+            var unauthorized: [Int] = []
+            let token = session.accessToken
+            for start in stride(from: 0, to: indices.count, by: 4) {
+                try Task.checkCancellation()
+                let batch = indices[start..<min(start + 4, indices.count)]
+                try await withThrowingTaskGroup(of: (Int, AntigravityRelayUsage?, Bool).self) { group in
+                    for index in batch {
+                        let id = payloads[index].id
+                        group.addTask {
+                            do {
+                                let usage: AntigravityRelayUsage = try await self.send(
+                                    baseURL: baseURL, path: "admin/accounts/\(id)/usage", method: "GET",
+                                    queryItems: [.init(name: "source", value: "active"), .init(name: "force", value: force ? "true" : "false")],
+                                    accessToken: token, requestTimeoutOverride: 35)
+                                return (index, usage, false)
+                            } catch is CancellationError { throw CancellationError() }
+                            catch Sub2APIError.unauthorized { return (index, nil, true) }
+                            catch { return (index, nil, false) }
+                        }
+                    }
+                    for try await (index, usage, retry) in group {
+                        usage?.apply(to: &accounts[index], receivedAt: Date())
+                        if retry { unauthorized.append(index) }
+                    }
+                }
+            }
+            guard !unauthorized.isEmpty, authAttempt == 0 else { break }
+            // Retry only the affected accounts; one renewal for the entire pool.
+            guard session.refreshToken != nil else { break }
+            do {
+                session = try await refreshSession(baseURL: baseURL, current: session)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // An authorization failure for one probe must not discard successful siblings.
+                if unauthorized.count == payloads.filter({ $0.status == "active" }).count { throw error }
+                break
+            }
+            indices = unauthorized
+        }
+        return accounts
     }
 
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws {

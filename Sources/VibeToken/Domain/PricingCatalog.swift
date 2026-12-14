@@ -84,15 +84,25 @@ extension PricingCatalog {
     private static let gpt62UltrafastPromotionEnd = Date(timeIntervalSince1970: 1_803_888_000)
 
     static let officialAPI = PricingCatalog(
-        version: "official-api-2026-11-26-v4",
-        verifiedAt: Date(timeIntervalSince1970: 1_795_651_200),
+        version: "official-api-2026-12-14-v6",
+        verifiedAt: Date(timeIntervalSince1970: 1_797_206_400),
         sourceURLs: [
             "https://developers.openai.com/api/docs/pricing/",
             "https://platform.claude.com/docs/en/about-claude/pricing",
             "https://ai.google.dev/gemini-api/docs/pricing"
         ],
         rules: [
-            // OpenAI / Codex. Rates verified 2026-11-26; cache writes use the 30m column.
+            // OpenAI / Codex. GPT-6.3 Astra verified 2026-12-14; cache writes use the 30m column.
+            contextPricedRule(
+                "gpt-6.3-astra",
+                standardShort: rate(8_000_000, 40_000_000, 400_000, 10_000_000),
+                standardLong: rate(16_000_000, 60_000_000, 800_000, 20_000_000),
+                fastShort: rate(16_000_000, 80_000_000, 800_000, 20_000_000),
+                fastLong: rate(32_000_000, 120_000_000, 1_600_000, 40_000_000),
+                batchShort: rate(4_000_000, 20_000_000, 200_000, 5_000_000),
+                batchLong: rate(8_000_000, 30_000_000, 400_000, 10_000_000)
+            ),
+            // Earlier OpenAI rates verified 2026-11-26.
             contextPricedRule(
                 "gpt-6.2-astra",
                 standardShort: rate(8_000_000, 40_000_000, 400_000, 10_000_000),
@@ -249,7 +259,18 @@ extension PricingCatalog {
             rule("gpt-5.1-codex-max", 1_250_000, 10_000_000, 125_000),
             rule("codex-mini-latest", 1_500_000, 6_000_000, 375_000),
 
-            // Anthropic. Cache creation uses the normal input-rate estimate.
+            // Anthropic. These entries use the 5-minute write price; logs merge cache TTLs.
+            claudeRule("claude-fable-5-2", rate(8_000_000, 40_000_000, 200_000, 10_000_000), fast: true),
+            claudeRule("claude-mythos-5-2", rate(8_000_000, 40_000_000, 200_000, 10_000_000), fast: true),
+            claudeRule("claude-fable-5-1", rate(10_000_000, 50_000_000, 250_000, 12_500_000)),
+            claudeRule("claude-mythos-5-1", rate(10_000_000, 50_000_000, 250_000, 12_500_000)),
+            claudeRule("claude-opus-5-5", rate(4_000_000, 20_000_000, 200_000, 5_000_000), fast: true),
+            claudeRule("claude-sonnet-5-5", rate(2_000_000, 10_000_000, 100_000, 2_500_000)),
+            claudeRule(
+                "claude-haiku-5-5", rate(100_000, 500_000, 10_000, 125_000),
+                long: rate(500_000, 2_500_000, 50_000, 625_000)
+            ),
+            // Older entries retain the normal input-rate estimate for cache creation.
             rule("claude-fable-5", 10_000_000, 50_000_000, 1_000_000),
             rule("claude-mythos-5", 10_000_000, 50_000_000, 1_000_000),
             rule("claude-opus-5", 5_000_000, 25_000_000, 500_000),
@@ -280,6 +301,10 @@ extension PricingCatalog {
             rule("claude-haiku-3-5", 800_000, 4_000_000, 80_000),
 
             // Google Gemini. Text rates are used for coding-tool telemetry.
+            gemini4Rule("gemini-4-carbon", 4_000_000, 20_000_000, 200_000),
+            gemini4Rule("gemini-4-argon", 4_000_000, 20_000_000, 200_000),
+            gemini4Rule("gemini-4-neon", 3_000_000, 15_000_000, 150_000),
+            gemini4Rule("gemini-4-hydrogen", 1_500_000, 7_500_000, 75_000),
             rule("gemini-3-6-flash", 1_500_000, 7_500_000, 150_000),
             rule("gemini-3-5-flash", 1_500_000, 9_000_000, 150_000),
             rule("gemini-3-5-flash-lite", 300_000, 2_500_000, 30_000),
@@ -299,6 +324,13 @@ extension PricingCatalog {
             "gpt-5-6-sol": "gpt-5.6-sol",
             "gpt-5-6-terra": "gpt-5.6-terra",
             "gpt-5-6-luna": "gpt-5.6-luna",
+            "claude-fable-5.2": "claude-fable-5-2",
+            "claude-mythos-5.2": "claude-mythos-5-2",
+            "claude-fable-5.1": "claude-fable-5-1",
+            "claude-mythos-5.1": "claude-mythos-5-1",
+            "claude-opus-5.5": "claude-opus-5-5",
+            "claude-sonnet-5.5": "claude-sonnet-5-5",
+            "claude-haiku-5.5": "claude-haiku-5-5",
             "claude-opus-4.8": "claude-opus-4-8",
             "claude-opus-4.7": "claude-opus-4-7",
             "claude-opus-4.6": "claude-opus-4-6",
@@ -352,6 +384,33 @@ extension PricingCatalog {
         )
     }
 
+    private static func claudeRule(
+        _ model: String, _ standard: TokenPriceRate, long: TokenPriceRate? = nil, fast: Bool = false
+    ) -> ModelPricingRule {
+        // Batch 和 Fast 的倍数同样适用于缓存读写。
+        var tiers = ["batch": standard.scaled(by: 1, over: 2)]
+        if fast { tiers["fast"] = standard.scaled(by: 2) }
+        return ModelPricingRule(
+            canonicalModel: model,
+            standardRate: standard,
+            longContextRate: long,
+            tierRates: tiers,
+            longContextTierRates: long.map { ["batch": $0.scaled(by: 1, over: 2)] } ?? [:],
+            effectiveFrom: nil,
+            effectiveUntil: nil
+        )
+    }
+
+    private static func gemini4Rule(
+        _ model: String, _ input: Int64, _ output: Int64, _ cached: Int64
+    ) -> ModelPricingRule {
+        let standard = rate(input, output, cached)
+        let discounted = standard.scaled(by: 1, over: 2)
+        return rule(model, input, output, cached, tiers: [
+            "batch": discounted, "flex": discounted, "priority": standard.scaled(by: 9, over: 5)
+        ])
+    }
+
     private static func contextPricedRule(
         _ model: String,
         standardShort: TokenPriceRate,
@@ -397,6 +456,18 @@ extension PricingCatalog {
             outputMicrosPerMillion: output,
             cachedInputMicrosPerMillion: cachedInput,
             cacheWriteInputMicrosPerMillion: cacheWriteInput
+        )
+    }
+}
+
+private extension TokenPriceRate {
+    func scaled(by numerator: Int64, over denominator: Int64 = 1) -> TokenPriceRate {
+        func scale(_ value: Int64) -> Int64 { value * numerator / denominator }
+        return TokenPriceRate(
+            inputMicrosPerMillion: scale(inputMicrosPerMillion),
+            outputMicrosPerMillion: scale(outputMicrosPerMillion),
+            cachedInputMicrosPerMillion: cachedInputMicrosPerMillion.map(scale),
+            cacheWriteInputMicrosPerMillion: cacheWriteInputMicrosPerMillion.map(scale)
         )
     }
 }

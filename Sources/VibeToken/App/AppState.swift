@@ -23,8 +23,16 @@ final class AppState {
     private(set) var sub2APIAccountCapacityOptions: [Sub2APIAccountCapacityOption] = []
     private(set) var sub2APIConnection: Sub2APIConnection?
     private(set) var sub2APIStatus = Sub2APIStatus.disconnected
+    private(set) var antigravityRelayQuota = AntigravityRelayQuota.accounts([])
+    var prefersAntigravityRelay: Bool {
+        !antigravityRelayQuota.accounts.isEmpty && sub2APIAccountCapacityOptions.isEmpty
+            && (sub2APIPoolSnapshot?.totalAccounts ?? 0) == 0
+    }
+    @ObservationIgnored private var antigravityRelayTask: Task<Void, Never>?
+    private(set) var lastAntigravityRelayRead: Date?
+    @ObservationIgnored private var pendingAntigravityRelayForce = false
     var codexRelayQuota: CodexRelayQuota { .init(status: sub2APIStatus, snapshot: sub2APIPoolSnapshot) }
-    var agentQuotaCount: Int { agentQuotas.count + 1 } // Codex is supplied by the relay independently of local discovery.
+    var agentQuotaCount: Int { agentQuotas.count + 1 + (antigravityRelayQuota.accounts.isEmpty ? 0 : 1) }
     private(set) var sub2APILastError: Sub2APIError?
     private(set) var sub2APILastSuccessfulRefreshAt: Date?
     private(set) var pendingSub2APIMaskedEmail: String?
@@ -173,6 +181,7 @@ final class AppState {
     }
 
     func stopMonitoring() {
+        stopAntigravityRelay()
         cloudQuotas.stop()
         isMonitoringStarted = false
         monitorTask?.cancel()
@@ -454,6 +463,8 @@ final class AppState {
     }
 
     func disconnectSub2API() async {
+        stopAntigravityRelay()
+        antigravityRelayQuota = .accounts([])
         sub2APIRefreshTask?.cancel()
         sub2APIRefreshTask = nil
         sub2APIForceRefreshRequestedWhileBusy = false
@@ -480,7 +491,7 @@ final class AppState {
     func prepareSub2APICapacityConfiguration() async {
         if isSub2APIVisualFixture { return }
         guard sub2APIConnection != nil, !sub2APIStatus.isBusy else { return }
-        if sub2APIAccountCapacityOptions.isEmpty {
+        if sub2APIAccountCapacityOptions.isEmpty && sub2APIPoolSnapshot == nil {
             _ = await refreshSub2APIPool(force: true)
         }
         await loadSub2APICapacityOptions()
@@ -757,6 +768,9 @@ final class AppState {
     }
 
     private func performSub2APIPoolRefresh(force: Bool) async -> Sub2APIRefreshOutcome {
+        // Let the Codex request finish (including any session renewal), then start the independent
+        // provider without delaying publication of Codex or overwriting its success/error state.
+        defer { if !Task.isCancelled { startAntigravityRelayRead(force: force) } }
         do {
             guard let snapshot = try await sub2APIPoolMonitor.refresh(force: force) else {
                 return .disconnected
@@ -770,6 +784,39 @@ final class AppState {
             return .failed(error)
         } catch {
             return .failed(.serverUnavailable)
+        }
+    }
+
+    private func stopAntigravityRelay() {
+        antigravityRelayTask?.cancel()
+        antigravityRelayTask = nil
+        lastAntigravityRelayRead = nil
+        pendingAntigravityRelayForce = false
+    }
+
+    private func startAntigravityRelayRead(force: Bool) {
+        guard let connection = sub2APIConnection, !isSub2APIVisualFixture else { return }
+        if antigravityRelayTask != nil {
+            pendingAntigravityRelayForce = pendingAntigravityRelayForce || force
+            return
+        }
+        if !force, let lastAntigravityRelayRead, Date().timeIntervalSince(lastAntigravityRelayRead) < 300 { return }
+        antigravityRelayTask = Task { [weak self] in
+            guard let self else { return }
+            let result: AntigravityRelayQuota
+            do {
+                result = .accounts(try await sub2APIPoolMonitor.readAntigravityQuota(force: force))
+            } catch {
+                result = .failed(error as? Sub2APIError ?? .serverUnavailable)
+            }
+            guard !Task.isCancelled, sub2APIConnection == connection else { return }
+            antigravityRelayQuota = result
+            lastAntigravityRelayRead = Date()
+            antigravityRelayTask = nil
+            if pendingAntigravityRelayForce {
+                pendingAntigravityRelayForce = false
+                startAntigravityRelayRead(force: true)
+            }
         }
     }
 

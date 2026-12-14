@@ -2,11 +2,27 @@ import SwiftUI
 
 struct RelayQuotaPage: View {
     @Bindable var state: AppState
+    @Binding var platform: RelayPlatform
     let configure: () -> Void
     @State private var available = true
     private var language: AppLanguage { state.language }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if state.antigravityRelayQuota.isVisible {
+                RelayPlatformPicker(antigravity: Binding(get: { platform == .antigravity }, set: { platform = $0 ? .antigravity : .codex }),
+                                    quota: state.antigravityRelayQuota)
+                    .padding(.horizontal, 24).padding(.bottom, 12)
+            }
+            if platform == .antigravity {
+                ScrollView { AntigravityRelayPanel(quota: state.antigravityRelayQuota, language: language).padding(.horizontal, 24) }
+            } else {
+                codexPage
+            }
+        }
+    }
+
+    private var codexPage: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let pool = state.sub2APIPoolSnapshot {
                 Text(language.quotaText("Sub2API 账号池", "Sub2API account pool")).font(InkType.section).padding(

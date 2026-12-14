@@ -402,3 +402,7 @@ enum Localizer {
         .quit: "Quit VibeToken"
     ]
 }
+
+extension AppLanguage {
+    func quotaText(_ chinese: String, _ english: String) -> String { self == .simplifiedChinese ? chinese : english }
+}

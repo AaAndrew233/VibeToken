@@ -73,6 +73,7 @@ struct Sub2APIPaginatedAccounts: Decodable, Sendable {
 
 struct Sub2APIAccountPayload: Decodable, Sendable {
     let id: Int64
+    let platform: String?
     let name: String?
     let status: String
     let schedulable: Bool
@@ -170,7 +171,7 @@ struct Sub2APIAccountPayload: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, status, schedulable, credentials, extra
+        case id, name, platform, status, schedulable, credentials, extra
         case rateLimitResetAt = "rate_limit_reset_at"
         case overloadUntil = "overload_until"
         case tempUnschedulableUntil = "temp_unschedulable_until"
@@ -180,6 +181,7 @@ struct Sub2APIAccountPayload: Decodable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(Int64.self, forKey: .id)
+        platform = container.flexibleString(forKey: .platform)
         name = container.flexibleString(forKey: .name)
         status = try container.decode(String.self, forKey: .status)
         schedulable = try container.decode(Bool.self, forKey: .schedulable)
@@ -274,7 +276,7 @@ struct Sub2APIAccountPayload: Decodable, Sendable {
         return now.addingTimeInterval(afterSeconds)
     }
 
-    private static func parseDate(_ value: String) -> Date? {
+    static func parseDate(_ value: String) -> Date? {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = fractional.date(from: value) { return date }

@@ -162,6 +162,12 @@ actor Sub2APIPoolMonitor {
         lastSuccessfulUsageRefreshAt
     }
 
+    func readAntigravityQuota(force: Bool) async throws -> [AntigravityRelayAccount] {
+        guard let connection = savedConnection() else { return [] }
+        return try await client.fetchAntigravityQuota(baseURL: connection.baseURL, pageSize: pageSize,
+                                                     maximumPages: maximumPages, force: force)
+    }
+
     func refreshAccountCredentials() async throws {
         guard let connection = savedConnection() else { return }
         let payloads = try await client.fetchAccounts(

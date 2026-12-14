@@ -4,6 +4,10 @@
 
 ### Added
 
+- Discover Antigravity relay accounts on macOS and show per-account model-group quotas and resets in the dashboard, menu bar and account sheet. Older Sub2API servers can report per-model balances instead.
+- Show equal-account estimates for each Antigravity relay model group’s 5-hour and weekly windows, including coverage and earliest reset, above individual account readings.
+- Align the Codex and Antigravity relay summary cards. Antigravity shows the mean of each account’s limiting window per model group and opens its own detail tab.
+
 - Added Google Colab compute-unit and Gemini API Pro-grant cards to the quota dashboard and menu bar. Both support per-account details. Colab alerts on live billing, and Gemini shows monthly local estimates with official billing links.
 
 - Added a native quota dashboard and a scrollable menu bar list for every detected agent. Both show account coverage, per-window balances and reset times. The relay pool has a dedicated tab with account details and existing capacity configuration.
@@ -18,6 +22,8 @@
 
 ### Fixed
 
+- Added missing Claude Opus/Sonnet/Haiku 5.5, Fable/Mythos 5.1 and 5.2, and Gemini 4 Carbon/Argon/Neon/Hydrogen text prices. The overview and trends apply Haiku's 100,000-token threshold to each prompt, including cache reads and writes.
+- Restored cost estimates and pricing coverage for recorded `gpt-6.3-astra` usage with official short- and long-context Standard, Fast and Batch rates.
 - Persisted Dock and launch-at-login choices in a fixed preferences domain across bundled and development launches, with migration that preserves newer settings. Kept launch-at-login choices when macOS registration fails, restored saved choices on startup without duplicate registration, and displayed pending approval or registration failures in Settings.
 - Added GPT-6.2 Astra/Sol and GPT-6.1 Sol/Terra official prices so their collected tokens contribute to cost estimates and pricing coverage.
 - Updated GPT-6/GPT-5.6 long-context output rates from the November 26, 2026 official table.
