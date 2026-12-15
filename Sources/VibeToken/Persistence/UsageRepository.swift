@@ -16,7 +16,7 @@ struct UsageRepository: Sendable {
                     SELECT byte_offset, current_model, has_cumulative, raw_token_count,
                            last_raw_cumulative_total,
                            last_input_tokens, last_cached_input_tokens,
-                           last_cache_write_tokens, last_output_tokens,
+                           last_cache_write_tokens, last_long_cache_write_tokens, last_output_tokens,
                            last_reasoning_tokens, last_total_tokens
                     FROM ingest_checkpoints
                     WHERE source_id = ? AND file_identity = ?
@@ -34,7 +34,8 @@ struct UsageRepository: Sendable {
                     cacheWriteTokens: row["last_cache_write_tokens"],
                     outputTokens: row["last_output_tokens"],
                     reasoningTokens: row["last_reasoning_tokens"],
-                    totalTokens: row["last_total_tokens"]
+                    totalTokens: row["last_total_tokens"],
+                    longCacheWriteTokens: row["last_long_cache_write_tokens"]
                 )
                 : nil
 
@@ -78,6 +79,7 @@ struct UsageRepository: Sendable {
                     SELECT COALESCE(SUM(input_tokens), 0) AS input_tokens,
                            COALESCE(SUM(cached_input_tokens), 0) AS cached_input_tokens,
                            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                           COALESCE(SUM(long_cache_write_tokens), 0) AS long_cache_write_tokens,
                            COALESCE(SUM(output_tokens), 0) AS output_tokens,
                            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
                            COALESCE(SUM(total_tokens), 0) AS total_tokens
@@ -94,7 +96,8 @@ struct UsageRepository: Sendable {
                 cacheWriteTokens: row["cache_write_tokens"],
                 outputTokens: row["output_tokens"],
                 reasoningTokens: row["reasoning_tokens"],
-                totalTokens: row["total_tokens"]
+                totalTokens: row["total_tokens"],
+                longCacheWriteTokens: row["long_cache_write_tokens"]
             )
         }
     }
@@ -153,8 +156,8 @@ struct UsageRepository: Sendable {
                     idempotency_key, conversation_id, occurred_at, model_id,
                     input_tokens, cached_input_tokens, cache_write_tokens,
                     output_tokens, reasoning_tokens, total_tokens,
-                    accuracy, raw_schema_version, raw_token_ordinal, replay_fingerprint
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    accuracy, raw_schema_version, raw_token_ordinal, replay_fingerprint, long_cache_write_tokens
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """)
 
             let primaryConversationID = "codex:\(fileIdentity)"
@@ -224,7 +227,8 @@ struct UsageRepository: Sendable {
                     "exact",
                     "codex-token-count-v2",
                     event.rawTokenOrdinal,
-                    event.replayFingerprint
+                    event.replayFingerprint,
+                    event.counters.longCacheWriteTokens
                 ])
             }
 
@@ -244,8 +248,8 @@ struct UsageRepository: Sendable {
                         last_input_tokens, last_cached_input_tokens,
                         last_cache_write_tokens, last_output_tokens,
                         last_reasoning_tokens, last_total_tokens, raw_token_count,
-                        last_raw_cumulative_total
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        last_raw_cumulative_total, last_long_cache_write_tokens
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(source_id, file_identity) DO UPDATE SET
                         canonical_path_hash = excluded.canonical_path_hash,
                         byte_offset = excluded.byte_offset,
@@ -255,6 +259,7 @@ struct UsageRepository: Sendable {
                         last_input_tokens = excluded.last_input_tokens,
                         last_cached_input_tokens = excluded.last_cached_input_tokens,
                         last_cache_write_tokens = excluded.last_cache_write_tokens,
+                        last_long_cache_write_tokens = excluded.last_long_cache_write_tokens,
                         last_output_tokens = excluded.last_output_tokens,
                         last_reasoning_tokens = excluded.last_reasoning_tokens,
                         last_total_tokens = excluded.last_total_tokens,
@@ -276,7 +281,8 @@ struct UsageRepository: Sendable {
                     cumulative.reasoningTokens,
                     cumulative.totalTokens,
                     batch.nextState.rawTokenCount,
-                    batch.nextState.lastRawCumulativeTotal
+                    batch.nextState.lastRawCumulativeTotal,
+                    cumulative.longCacheWriteTokens
                 ]
             )
         }
@@ -344,8 +350,8 @@ struct UsageRepository: Sendable {
                     idempotency_key, conversation_id, occurred_at, model_id,
                     input_tokens, cached_input_tokens, cache_write_tokens,
                     output_tokens, reasoning_tokens, total_tokens,
-                    accuracy, raw_schema_version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    accuracy, raw_schema_version, long_cache_write_tokens
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(idempotency_key) DO UPDATE SET
                     conversation_id = excluded.conversation_id,
                     occurred_at = excluded.occurred_at,
@@ -353,6 +359,7 @@ struct UsageRepository: Sendable {
                     input_tokens = excluded.input_tokens,
                     cached_input_tokens = excluded.cached_input_tokens,
                     cache_write_tokens = excluded.cache_write_tokens,
+                    long_cache_write_tokens = excluded.long_cache_write_tokens,
                     output_tokens = excluded.output_tokens,
                     reasoning_tokens = excluded.reasoning_tokens,
                     total_tokens = excluded.total_tokens,
@@ -384,7 +391,8 @@ struct UsageRepository: Sendable {
                     event.counters.reasoningTokens,
                     event.counters.totalTokens,
                     accuracy.rawValue,
-                    event.rawSchemaVersion
+                    event.rawSchemaVersion,
+                    event.counters.longCacheWriteTokens
                 ])
             }
 
@@ -430,6 +438,7 @@ struct UsageRepository: Sendable {
                            SUM(input_tokens) AS input_tokens,
                            SUM(cached_input_tokens) AS cached_input_tokens,
                            SUM(cache_write_tokens) AS cache_write_tokens,
+                           SUM(long_cache_write_tokens) AS long_cache_write_tokens,
                            SUM(output_tokens) AS output_tokens,
                            SUM(reasoning_tokens) AS reasoning_tokens,
                            SUM(total_tokens) AS total_tokens,
@@ -463,23 +472,44 @@ struct UsageRepository: Sendable {
                 reasoningTokens: row["reasoning_tokens"],
                 totalTokens: row["total_tokens"],
                 recordedAt: row["recorded_at"],
-                accuracy: Self.accuracy(row["accuracy"])
+                accuracy: Self.accuracy(row["accuracy"]),
+                longCacheWriteTokens: row["long_cache_write_tokens"]
             )
         }
     }
 
-    // 必须先按单次请求分档再求和。仅在两个阈值之间检查模型，兼容供应商前缀、点号版本和 Batch。
+    // 在求和前按单次请求分档，兼容供应商前缀、点号版本、别名和服务档位。
     private static let pricingContextSQL: String = {
         let prompt = "input_tokens + cached_input_tokens + cache_write_tokens"
         let model = "('/' || replace(lower(trim(usage_events.model_id)), '.', '-'))"
         return """
             CASE WHEN \(prompt) <= \(PricingContext.haiku55LongContextThresholdTokens) THEN 'short'
+                 WHEN \(prompt) > \(PricingContext.miniMaxM3LongContextThresholdTokens) THEN 'long'
+                 WHEN \(model) GLOB '*/minimax-m3*' THEN 'short'
                  WHEN \(prompt) > \(PricingContext.longContextThresholdTokens) THEN 'long'
                  WHEN \(model) GLOB '*/claude-haiku-5-5'
                    OR \(model) GLOB '*/claude-haiku-5-5-batch' THEN 'long'
+                 WHEN \(prompt) >= \(PricingContext.grokLongContextMinimumTokens)
+                  AND \(model) GLOB '*/grok-4-*' THEN 'long'
+                 WHEN \(prompt) > \(PricingContext.geminiProLongContextThresholdTokens)
+                  AND (\(model) GLOB '*/gemini-3-1-pro-preview*'
+                   OR \(model) GLOB '*/gemini-2-5-pro*') THEN 'long'
                  ELSE 'short' END
             """
     }()
+
+    // MAX(occurred_at) 只代表同一计价区间，不能用调价后的最后一条覆盖调价前的请求。
+    // 仅生成本次查询跨越的分界。GRDB 以 UTC 文本保存日期，DeepSeek 按 UTC 整点变价。
+    private static func pricingPeriodSQL(from start: Date, through end: Date) -> String {
+        let boundaries = PricingCatalog.officialAPI.effectiveBoundaries.filter { $0 > start && $0 <= end }
+        let periods = boundaries.enumerated().map { index, date in
+            "WHEN usage_events.occurred_at < datetime(\(Int64(date.timeIntervalSince1970)), 'unixepoch') THEN \(index)"
+        }.joined(separator: " ")
+        return """
+            CASE WHEN lower(usage_events.model_id) LIKE '%deepseek-%' THEN substr(usage_events.occurred_at, 1, 13)
+                 \(periods) ELSE \(boundaries.count) END
+            """
+    }
 
     func aggregate(source: String?, from startDate: Date, through endDate: Date) throws -> UsageAggregation {
         try database.writer.read { database in
@@ -493,6 +523,7 @@ struct UsageRepository: Sendable {
                            SUM(input_tokens) AS input_tokens,
                            SUM(cached_input_tokens) AS cached_input_tokens,
                            SUM(cache_write_tokens) AS cache_write_tokens,
+                           SUM(long_cache_write_tokens) AS long_cache_write_tokens,
                            SUM(output_tokens) AS output_tokens,
                            SUM(reasoning_tokens) AS reasoning_tokens,
                            SUM(total_tokens) AS total_tokens,
@@ -512,7 +543,8 @@ struct UsageRepository: Sendable {
                     WHERE (? IS NULL OR conversations.source_id = ?)
                       AND occurred_at >= ? AND occurred_at <= ?
                     GROUP BY conversations.source_id, usage_sources.display_name,
-                             usage_events.model_id, pricing_context
+                             usage_events.model_id, pricing_context,
+                             \(Self.pricingPeriodSQL(from: startDate, through: endDate))
                     ORDER BY total_tokens DESC, conversations.source_id,
                              usage_events.model_id, pricing_context
                     """,
@@ -544,7 +576,8 @@ struct UsageRepository: Sendable {
                     totalTokens: row["total_tokens"],
                     recordedAt: row["recorded_at"],
                     accuracy: Self.accuracy(row["accuracy"]),
-                    pricingContext: PricingContext(rawValue: row["pricing_context"]) ?? .short
+                    pricingContext: PricingContext(rawValue: row["pricing_context"]) ?? .short,
+                    longCacheWriteTokens: row["long_cache_write_tokens"]
                 )
             }
             let sourceModelSnapshots = Dictionary(grouping: pricingSnapshots, by: \.source)
@@ -588,7 +621,8 @@ struct UsageRepository: Sendable {
                     cacheWriteTokens: Self.saturatingAdd(partial.cacheWriteTokens, snapshot.cacheWriteTokens),
                     outputTokens: Self.saturatingAdd(partial.outputTokens, snapshot.outputTokens),
                     reasoningTokens: Self.saturatingAdd(partial.reasoningTokens, snapshot.reasoningTokens),
-                    totalTokens: Self.saturatingAdd(partial.totalTokens, snapshot.totalTokens)
+                    totalTokens: Self.saturatingAdd(partial.totalTokens, snapshot.totalTokens),
+                    longCacheWriteTokens: Self.saturatingAdd(partial.longCacheWriteTokens, snapshot.longCacheWriteTokens)
                 )
             }
             let latestDate = modelSnapshots.map(\.recordedAt).max() ?? endDate
@@ -603,7 +637,8 @@ struct UsageRepository: Sendable {
                 reasoningTokens: total.reasoningTokens,
                 totalTokens: total.totalTokens,
                 recordedAt: latestDate,
-                accuracy: Self.combinedAccuracy(modelSnapshots)
+                accuracy: Self.combinedAccuracy(modelSnapshots),
+                longCacheWriteTokens: total.longCacheWriteTokens
             )
             return UsageAggregation(
                 snapshot: aggregateSnapshot,
@@ -620,7 +655,7 @@ struct UsageRepository: Sendable {
         intervals: [UsageTrendInterval],
         granularity: UsageTrendGranularity
     ) throws -> UsageTrendSeries {
-        guard !intervals.isEmpty else {
+        guard let start = intervals.map(\.rangeStart).min(), let end = intervals.map(\.rangeEnd).max() else {
             return UsageTrendSeries(granularity: granularity, buckets: [])
         }
 
@@ -649,6 +684,7 @@ struct UsageRepository: Sendable {
                            SUM(input_tokens) AS input_tokens,
                            SUM(cached_input_tokens) AS cached_input_tokens,
                            SUM(cache_write_tokens) AS cache_write_tokens,
+                           SUM(long_cache_write_tokens) AS long_cache_write_tokens,
                            SUM(output_tokens) AS output_tokens,
                            SUM(reasoning_tokens) AS reasoning_tokens,
                            SUM(total_tokens) AS total_tokens,
@@ -671,7 +707,8 @@ struct UsageRepository: Sendable {
                      )
                     JOIN conversations ON conversations.id = usage_events.conversation_id
                     WHERE (? IS NULL OR conversations.source_id = ?)
-                    GROUP BY buckets.bucket_index, usage_events.model_id, pricing_context
+                    GROUP BY buckets.bucket_index, usage_events.model_id, pricing_context,
+                             \(Self.pricingPeriodSQL(from: start, through: end))
                     ORDER BY buckets.bucket_index, total_tokens DESC,
                              usage_events.model_id, pricing_context
                     """,
@@ -695,7 +732,8 @@ struct UsageRepository: Sendable {
                         totalTokens: row["total_tokens"],
                         recordedAt: row["recorded_at"],
                         accuracy: Self.accuracy(row["accuracy"]),
-                        pricingContext: PricingContext(rawValue: row["pricing_context"]) ?? .short
+                        pricingContext: PricingContext(rawValue: row["pricing_context"]) ?? .short,
+                        longCacheWriteTokens: row["long_cache_write_tokens"]
                     )
                 }
                 return UsageTrendBucket(
@@ -720,7 +758,8 @@ struct UsageRepository: Sendable {
                         cacheWriteTokens: saturatingAdd(partial.cacheWriteTokens, snapshot.cacheWriteTokens),
                         outputTokens: saturatingAdd(partial.outputTokens, snapshot.outputTokens),
                         reasoningTokens: saturatingAdd(partial.reasoningTokens, snapshot.reasoningTokens),
-                        totalTokens: saturatingAdd(partial.totalTokens, snapshot.totalTokens)
+                        totalTokens: saturatingAdd(partial.totalTokens, snapshot.totalTokens),
+                        longCacheWriteTokens: saturatingAdd(partial.longCacheWriteTokens, snapshot.longCacheWriteTokens)
                     )
                 }
                 return TokenUsageSnapshot(
@@ -734,7 +773,8 @@ struct UsageRepository: Sendable {
                     reasoningTokens: counters.reasoningTokens,
                     totalTokens: counters.totalTokens,
                     recordedAt: groupedSnapshots.map(\.recordedAt).max() ?? .distantPast,
-                    accuracy: combinedAccuracy(groupedSnapshots)
+                    accuracy: combinedAccuracy(groupedSnapshots),
+                    longCacheWriteTokens: counters.longCacheWriteTokens
                 )
             }
             .sorted { left, right in

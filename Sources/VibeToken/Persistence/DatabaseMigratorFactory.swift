@@ -147,6 +147,16 @@ enum DatabaseMigratorFactory {
             }
         }
 
+        migrator.registerMigration("v4_cache_write_lifetimes") { database in
+            // 旧记录只有总数，无法从总数重建长时写入量，沿用短时估算。
+            try database.alter(table: "usage_events") { table in
+                table.add(column: "long_cache_write_tokens", .integer).notNull().defaults(to: 0)
+            }
+            try database.alter(table: "ingest_checkpoints") { table in
+                table.add(column: "last_long_cache_write_tokens", .integer).notNull().defaults(to: 0)
+            }
+        }
+
         return migrator
     }
 }

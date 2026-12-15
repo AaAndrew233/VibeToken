@@ -23,6 +23,7 @@ actor ClaudeCodeUsageAdapter: AgentQuotaSource {
         let inputTokens: Int64
         let cachedInputTokens: Int64
         let cacheWriteTokens: Int64
+        let longCacheWriteTokens: Int64
         let outputTokens: Int64
     }
 
@@ -150,7 +151,7 @@ actor ClaudeCodeUsageAdapter: AgentQuotaSource {
 
             let input = LocalUsageValue.count(usage["input_tokens"])
             let cached = LocalUsageValue.count(usage["cache_read_input_tokens"])
-            let cacheWrite = Self.cacheCreationTokens(usage)
+            let (cacheWrite, longWrites) = Self.cacheCreationTokens(usage)
             let output = LocalUsageValue.count(usage["output_tokens"])
             guard input > 0 || cached > 0 || cacheWrite > 0 || output > 0 else { return }
 
@@ -162,6 +163,7 @@ actor ClaudeCodeUsageAdapter: AgentQuotaSource {
                 inputTokens: input,
                 cachedInputTokens: cached,
                 cacheWriteTokens: cacheWrite,
+                longCacheWriteTokens: longWrites,
                 outputTokens: output
             ))
         }
@@ -180,7 +182,8 @@ actor ClaudeCodeUsageAdapter: AgentQuotaSource {
                     cachedInput: entry.cachedInputTokens,
                     cacheWrite: entry.cacheWriteTokens,
                     output: entry.outputTokens,
-                    reasoning: 0
+                    reasoning: 0,
+                    longCacheWrite: entry.longCacheWriteTokens
                 ),
                 rawSchemaVersion: "claude-code-assistant-usage-v1"
             )
@@ -290,16 +293,14 @@ actor ClaudeCodeUsageAdapter: AgentQuotaSource {
         return nil
     }
 
-    private static func cacheCreationTokens(_ usage: [String: Any]) -> Int64 {
+    private static func cacheCreationTokens(_ usage: [String: Any]) -> (total: Int64, oneHour: Int64) {
         let direct = LocalUsageValue.count(usage["cache_creation_input_tokens"])
         guard let breakdown = LocalUsageValue.dictionary(usage["cache_creation"]) else {
-            return direct
+            return (direct, 0)
         }
-        let split = saturatingAdd(
-            LocalUsageValue.count(breakdown["ephemeral_5m_input_tokens"]),
-            LocalUsageValue.count(breakdown["ephemeral_1h_input_tokens"])
-        )
-        return max(direct, split)
+        let oneHour = LocalUsageValue.count(breakdown["ephemeral_1h_input_tokens"])
+        let split = saturatingAdd(LocalUsageValue.count(breakdown["ephemeral_5m_input_tokens"]), oneHour)
+        return (max(direct, split), oneHour)
     }
 
     private static func discoverCoworkRoots(

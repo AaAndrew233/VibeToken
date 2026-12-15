@@ -16,10 +16,20 @@ struct CostEstimator: Sendable {
         let rate = pricing.rate
         let cachedRate = rate.cachedInputMicrosPerMillion ?? rate.inputMicrosPerMillion
         let cacheWriteRate = rate.cacheWriteInputMicrosPerMillion ?? rate.inputMicrosPerMillion
+        let longWriteRate: Decimal
+        if pricing.canonicalModel.hasPrefix("gpt-"), rate.cacheWriteInputMicrosPerMillion != nil {
+            longWriteRate = Decimal(cacheWriteRate) * 2 // 12h
+        } else if pricing.canonicalModel.hasPrefix("claude-") || pricing.canonicalModel.hasPrefix("kimi-") {
+            longWriteRate = Decimal(rate.inputMicrosPerMillion) * 2 // 1h
+        } else {
+            longWriteRate = Decimal(cacheWriteRate)
+        }
 
         // 分项转换为 Decimal，避免极端 Token 数在 Int64 预相加时溢出。
         var amountMicros = Decimal(max(0, snapshot.inputTokens)) * Decimal(rate.inputMicrosPerMillion)
-        amountMicros += Decimal(max(0, snapshot.cacheWriteTokens)) * Decimal(cacheWriteRate)
+        let shortWrites = max(0, snapshot.cacheWriteTokens) - snapshot.longCacheWriteTokens
+        amountMicros += Decimal(shortWrites) * Decimal(cacheWriteRate)
+        amountMicros += Decimal(snapshot.longCacheWriteTokens) * longWriteRate
         amountMicros += Decimal(max(0, snapshot.outputTokens)) * Decimal(rate.outputMicrosPerMillion)
         amountMicros += Decimal(max(0, snapshot.reasoningTokens)) * Decimal(rate.outputMicrosPerMillion)
         amountMicros += Decimal(max(0, snapshot.cachedInputTokens)) * Decimal(cachedRate)

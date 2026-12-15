@@ -65,7 +65,8 @@ enum LocalUsageValue {
         cachedInput: Int64,
         cacheWrite: Int64,
         output: Int64,
-        reasoning: Int64
+        reasoning: Int64,
+        longCacheWrite: Int64 = 0
     ) -> TokenUsageCounters {
         let normalizedInput = max(0, input)
         let normalizedCached = max(0, cachedInput)
@@ -85,7 +86,8 @@ enum LocalUsageValue {
             cacheWriteTokens: normalizedCacheWrite,
             outputTokens: normalizedOutput,
             reasoningTokens: normalizedReasoning,
-            totalTokens: total
+            totalTokens: total,
+            longCacheWriteTokens: longCacheWrite
         )
     }
 

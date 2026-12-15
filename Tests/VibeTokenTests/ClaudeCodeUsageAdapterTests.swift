@@ -61,6 +61,9 @@ final class ClaudeCodeUsageAdapterTests: XCTestCase {
         XCTAssertEqual(aggregate.snapshot?.cacheWriteTokens, 25)
         XCTAssertEqual(aggregate.snapshot?.outputTokens, 40)
         XCTAssertEqual(aggregate.snapshot?.totalTokens, 105)
+        let price = CostEstimator(catalog: .officialAPI).estimate(for: aggregate.pricingSnapshots)
+        // 10 × 3 + 30 × 0.3 + 15 × 3.75 + 10 × 6 + 40 × 15 = 755.25 微美元。
+        XCTAssertEqual(price?.micros, 755)
         XCTAssertEqual(aggregate.sessionCount, 1)
         XCTAssertEqual(aggregate.sourceBreakdowns.first?.displayName, "Claude Code")
     }

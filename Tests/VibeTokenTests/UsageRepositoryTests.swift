@@ -122,9 +122,10 @@ final class UsageRepositoryTests: XCTestCase {
         XCTAssertEqual(estimate.micros, 8_160_020)
     }
 
-    func testHaikuPricesIndividualPromptsIncludingCacheInOverviewAndTrend() throws {
+    func testPricesIndividualPromptsIncludingCacheInOverviewAndTrend() throws {
         let repository = UsageRepository(database: try VibeTokenDatabase.inMemory())
-        let start = Date(timeIntervalSince1970: 2_600_000)
+        // 同一个趋势桶跨越 GPT-5.6 Sol 优惠结束时间，模型列表仍要合成一行。
+        let start = Date(timeIntervalSince1970: 1_795_996_770)
         let end = start.addingTimeInterval(60)
         let model = "anthropic/claude-haiku-5.5-batch"
         func request(_ id: String, _ write: Int64) -> CodexUsageEvent {
@@ -136,8 +137,18 @@ final class UsageRepositoryTests: XCTestCase {
                 )
             )
         }
-        let batch = CodexParseBatch(events: [
+        let thresholds: [(String, Int64)] = [
+            ("google/gemini-3.1-pro-preview-customtools-batch", 200_000),
+            ("xai/grok-4.7", 199_999), ("MiniMax/MiniMax-M3-priority", 512_000)
+        ]
+        let examples = thresholds.flatMap { name, lastShort in
+            [event(key: name + "-a", session: "haiku-pricing", model: name, date: start, total: lastShort),
+             event(key: name + "-b", session: "haiku-pricing", model: name, date: end, total: lastShort + 1)]
+        }
+        let batch = CodexParseBatch(events: examples + [
             request("short-a", 10_000), request("short-b", 10_000), request("long", 10_001),
+            event(key: "before", session: "haiku-pricing", model: "gpt-5.6-sol", date: start, total: 100_000),
+            event(key: "after", session: "haiku-pricing", model: "gpt-5.6-sol", date: end, total: 100_000),
             event(key: "gpt", session: "haiku-pricing", model: "gpt-6.3-astra", date: end, total: 100_001)
         ], nextState: .initial, latestSnapshot: nil)
         try persist(batch: batch, session: "haiku-pricing", repository: repository)
@@ -145,15 +156,24 @@ final class UsageRepositoryTests: XCTestCase {
         let trend = try repository.trend(
             source: nil, intervals: [.init(bucketStart: start, rangeStart: start, rangeEnd: end)], granularity: .hourly
         )
-        XCTAssertEqual(overview.modelSnapshots.count, 2)
+        XCTAssertEqual(overview.modelSnapshots.count, 3 + thresholds.count)
+        XCTAssertEqual(overview.modelSnapshots.first { $0.model == "gpt-5.6-sol" }?.totalTokens, 200_000)
         let bucket = try XCTUnwrap(trend.buckets.first)
         for rows in [overview.pricingSnapshots, bucket.modelSnapshots] {
+            let sol = rows.filter { $0.model == "gpt-5.6-sol" }
+            XCTAssertEqual(sol.count, 2)
+            XCTAssertEqual(CostEstimator(catalog: .officialAPI).estimate(for: sol)?.micros, 900_000)
             let haiku = rows.filter { $0.model == model }
             XCTAssertEqual(haiku.count, 2)
             XCTAssertEqual(haiku.first { $0.pricingContext == .short }?.totalTokens, 200_200)
             XCTAssertEqual(haiku.first { $0.pricingContext == .long }?.totalTokens, 100_101)
             XCTAssertEqual(rows.first { $0.model == "gpt-6.3-astra" }?.pricingContext, .short)
             XCTAssertEqual(CostEstimator(catalog: .officialAPI).estimate(for: haiku)?.micros, 32_900)
+            for (name, lastShort) in thresholds {
+                let prices = rows.filter { $0.model == name }
+                XCTAssertEqual(prices.first { $0.pricingContext == .short }?.totalTokens, lastShort, name)
+                XCTAssertEqual(prices.first { $0.pricingContext == .long }?.totalTokens, lastShort + 1, name)
+            }
         }
     }
 

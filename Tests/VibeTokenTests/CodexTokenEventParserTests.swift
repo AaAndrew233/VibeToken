@@ -6,12 +6,16 @@ final class CodexTokenEventParserTests: XCTestCase {
     func testNewModelUsageFlowsIntoPricingWithoutAnIngestionAllowlist() throws {
         try checkAstraUsage(model: "gpt-6.2-astra")
         try checkAstraUsage(model: "gpt-6.3-astra")
+        try checkAstraUsage(model: "gpt-6.3-astra", splitWrites: true)
     }
 
-    private func checkAstraUsage(model: String) throws {
+    private func checkAstraUsage(model: String, splitWrites: Bool = false) throws {
+        let writes = splitWrites
+            ? #""input_tokens_details":{"cached_tokens":600,"cache_write_tokens":100,"cache_write_tokens_details":{"ttl_30m_tokens":60,"ttl_12h_tokens":40}},"output_tokens_details":{"reasoning_tokens":200}"#
+            : #""cached_input_tokens":600,"cache_write_input_tokens":100,"reasoning_output_tokens":200"#
         let fileURL = try makeFixture(lines: [
             #"{"timestamp":"2026-12-14T01:00:00Z","type":"turn_context","payload":{"model":"\#(model)"}}"#,
-            #"{"timestamp":"2026-12-14T01:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":600,"cache_write_input_tokens":100,"output_tokens":500,"reasoning_output_tokens":200,"total_tokens":1500}}}}"#
+            #"{"timestamp":"2026-12-14T01:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,\#(writes),"output_tokens":500,"total_tokens":1500}}}}"#
         ])
         defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         let batch = try CodexTokenEventParser().parseIncrementalUsage(
@@ -22,8 +26,10 @@ final class CodexTokenEventParserTests: XCTestCase {
         XCTAssertEqual(batch.events.first?.model, model)
         XCTAssertEqual(batch.events.first?.counters.totalTokens, 1_500)
         let snapshot = try XCTUnwrap(batch.latestSnapshot)
+        XCTAssertEqual(snapshot.reasoningTokens, 200)
+        XCTAssertEqual(snapshot.longCacheWriteTokens, splitWrites ? 40 : 0)
         let estimate = try XCTUnwrap(CostEstimator(catalog: .officialAPI).estimateKnown(for: [snapshot]), model)
-        XCTAssertEqual(estimate.amount.micros, 23_640)
+        XCTAssertEqual(estimate.amount.micros, splitWrites ? 24_040 : 23_640)
         XCTAssertEqual(estimate.totalTokens, 1_500)
         XCTAssertEqual(estimate.coveragePercentage, 100)
     }
@@ -70,8 +76,8 @@ final class CodexTokenEventParserTests: XCTestCase {
         let fileURL = try makeFixture(
             lines: [
                 #"{"timestamp":"2026-08-05T09:00:00Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}"#,
-                #"{"timestamp":"2026-08-05T09:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":10,"output_tokens":50,"reasoning_output_tokens":20,"total_tokens":150},"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":10,"output_tokens":50,"reasoning_output_tokens":20,"total_tokens":150}}}}"#,
-                #"{"timestamp":"2026-08-05T09:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":220,"cached_input_tokens":120,"cache_write_input_tokens":20,"output_tokens":80,"reasoning_output_tokens":30,"total_tokens":300},"last_token_usage":{"input_tokens":120,"cached_input_tokens":60,"cache_write_input_tokens":10,"output_tokens":30,"reasoning_output_tokens":10,"total_tokens":150}}}}"#
+                #"{"timestamp":"2026-08-05T09:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":10,"cache_write_tokens_details":{"ttl_12h_tokens":4},"output_tokens":50,"reasoning_output_tokens":20,"total_tokens":150},"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":10,"output_tokens":50,"reasoning_output_tokens":20,"total_tokens":150}}}}"#,
+                #"{"timestamp":"2026-08-05T09:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":220,"cached_input_tokens":120,"cache_write_input_tokens":20,"cache_write_tokens_details":{"ttl_12h_tokens":7},"output_tokens":80,"reasoning_output_tokens":30,"total_tokens":300},"last_token_usage":{"input_tokens":120,"cached_input_tokens":60,"cache_write_input_tokens":10,"output_tokens":30,"reasoning_output_tokens":10,"total_tokens":150}}}}"#
             ]
         )
         defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
@@ -89,6 +95,7 @@ final class CodexTokenEventParserTests: XCTestCase {
         XCTAssertEqual(batch.events[0].counters.inputTokens, 30)
         XCTAssertEqual(batch.events[0].counters.cachedInputTokens, 60)
         XCTAssertEqual(batch.events[0].counters.cacheWriteTokens, 10)
+        XCTAssertEqual(batch.events.map(\.counters.longCacheWriteTokens), [4, 3])
         XCTAssertEqual(batch.events[1].counters.totalTokens, 150)
         XCTAssertEqual(batch.nextState.currentModel, "gpt-5.6-sol")
         XCTAssertEqual(batch.latestSnapshot?.totalTokens, 300)

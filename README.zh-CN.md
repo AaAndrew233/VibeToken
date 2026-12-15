@@ -143,13 +143,14 @@ VibeToken 可以统计 **22 种编程工具**的用量。只有能提供额度�
 <details>
 <summary><strong>模型、上下文分档和估算边界</strong></summary>
 
-当前[内置价格表](Sources/VibeToken/Domain/PricingCatalog.swift)包含 GPT-6.3 Astra、Claude Opus / Sonnet / Haiku 5.5、Fable / Mythos 5.1 和 5.2，以及 Gemini 4 Carbon、Argon、Neon 和 Hydrogen 的文本价格。
+截至 2026 年 12 月 15 日，[主价格表](Sources/VibeToken/Domain/PricingCatalog.swift)收录了 GPT-6.3 Astra、Claude 5.5、Fable / Mythos、Gemini 4 等文本模型。[扩展价格表](Sources/VibeToken/Domain/AdditionalTextPricing.swift)还覆盖部分 Grok、DeepSeek、MiniMax、Kimi、MiMo、Qwen、GLM、Mistral、Amazon Ergo 和 Meta Muse 模型。各厂商的价格来源列在主表中。
 
-- 总览与趋势按单次请求的输入（含缓存读写）分档，再汇总。Haiku 5.5 超过 100,000 Token、GPT-6 和 GPT-5.6 超过 272,000 Token 才进入长上下文档。
-- 只使用已收录的模型和服务档位。GPT-6.3 Astra 匹配 Standard、Fast（含 `-priority`）和 Batch，不对 Flex 或 Ultrafast 猜价。Gemini 4 的 Priority 独立计价。Codex 单独上报的 `service_tier` 不会自动转成模型后缀。
-- 历史记录使用已安装版本的价格表，限时价格按聚合快照中最近一次事件选取。OpenAI 缓存写入按 30 分钟、新增 Claude 条目按 5 分钟估算，可能低估更长的写入时长。未计入缓存存储时长、区域加价、免费额度、折扣、税费及工具调用费。
+- **调价前后分开算。** 总览和趋势按请求发生时间应用已收录的调价、优惠和模型重定向规则，保留日志中的原模型名。只公布日期时按 UTC 零点切换。DeepSeek 分时价从 2026 年 8 月 16 日 16:00 UTC 起生效，节假日表覆盖到 2027 年底；无法确认是否为节假日的高峰时段不报价。
+- **长上下文按单次请求判断。** 输入包括缓存读写。Haiku 5.5 超过 100,000、Grok 4 系列达到 200,000、Gemini 3.1 Pro Preview 超过 200,000、GPT-6 系列超过 272,000、MiniMax M3 超过 512,000 Token 时进入长上下文档。
+- **缓存写入不重复计数。** 有时长明细时，Codex 区分 30 分钟和 12 小时，Claude Code 区分 5 分钟和 1 小时。旧记录或日志缺少时长时按短时估算，刷新无法还原缺失的明细。
+- **只匹配已知档位。** 例如 GPT-6.3 Astra 支持 Standard、Fast（含 `-priority`）和 Batch，不对 Flex 或 Ultrafast 猜价。Codex 单独上报的 `service_tier` 不会自动转成模型后缀。
 
-价格来源：[OpenAI](https://developers.openai.com/api/docs/pricing/) · [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) · [Google Gemini](https://ai.google.dev/gemini-api/docs/pricing)
+内置规则到期自动切换，不联网拉取新价格。新模型仍需更新价格表。历史价格不完整时按收录价估算；不含缓存存储时长、区域加价、免费额度、个别折扣、税费和工具调用费。中转服务的实际扣费以服务商账单为准。
 
 </details>
 

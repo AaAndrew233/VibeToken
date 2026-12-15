@@ -29,9 +29,11 @@ final class CostEstimatorTests: XCTestCase {
     }
 
     func testUsesDocumentedFormulaForStandardCodexPricing() throws {
-        let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(model: "gpt-5.6-sol")))
+        let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(
+            model: "gpt-5.6-sol", recordedAt: Date(timeIntervalSince1970: 1_795_996_800)
+        )))
 
-        XCTAssertEqual(estimate.amount, MoneyAmount(micros: 49_400_000, currencyCode: "USD"))
+        XCTAssertEqual(estimate.amount, MoneyAmount(micros: 71_750_000, currencyCode: "USD"))
         XCTAssertEqual(estimate.matchedModel, "gpt-5.6-sol")
         XCTAssertNil(estimate.tier)
     }
@@ -110,6 +112,9 @@ final class CostEstimatorTests: XCTestCase {
     }
 
     func testUnsupportedExplicitTiersDoNotFallBackToStandard() {
+        for model in ["gpt-5.4-fast", "gpt-5.5-priority", "gpt-5.5-pro-flex"] {
+            XCTAssertNil(estimator.estimate(for: snapshot(model: model, pricingContext: .long)), model)
+        }
         for model in ["gpt-6.3-astra-flex", "gpt-6.3-astra-ultrafast",
                       "gpt-6.2-astra-flex", "gpt-6.2-sol-flex", "gpt-6.1-terra-ultrafast",
                       "unknown-private-model-ultrafast"] {
@@ -133,12 +138,14 @@ final class CostEstimatorTests: XCTestCase {
     func testUsesTierPricingWhenModelCarriesFlexSuffix() throws {
         let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(model: "gpt-5.6-sol-flex")))
 
-        XCTAssertEqual(estimate.amount, MoneyAmount(micros: 24_700_000, currencyCode: "USD"))
+        XCTAssertEqual(estimate.amount, MoneyAmount(micros: 35_875_000, currencyCode: "USD"))
         XCTAssertEqual(estimate.tier, "flex")
     }
 
     func testUsesPublicAliasForDefaultGpt56Model() throws {
-        let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(model: "openai/gpt-5.6")))
+        let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(
+            model: "openai/gpt-5.6", recordedAt: Date(timeIntervalSince1970: 1_795_996_799)
+        )))
 
         XCTAssertEqual(estimate.matchedModel, "gpt-5.6-sol")
         XCTAssertEqual(estimate.amount.micros, 49_400_000)
@@ -175,19 +182,26 @@ final class CostEstimatorTests: XCTestCase {
         XCTAssertEqual(lunaLong.amount.micros, 1_970_000)
     }
 
-    func testGPT5ProFamilyUsesCurrentOfficialRates() throws {
-        let cases: [(String, Int64, Int64)] = [
-            ("gpt-5.5-pro", 30_000_000, 180_000_000),
-            ("gpt-5.4-pro", 30_000_000, 180_000_000),
-            ("gpt-5.2-pro", 21_000_000, 168_000_000),
-            ("gpt-5-pro", 15_000_000, 120_000_000)
+    func testGPT5FamilyUsesPublishedContextAndTierPrices() throws {
+        let cases: [(String, PricingContext, Int64, Int64)] = [
+            ("gpt-5.5-pro", .short, 30_000_000, 180_000_000),
+            ("gpt-5.4-pro", .short, 30_000_000, 180_000_000),
+            ("gpt-5.2-pro", .short, 21_000_000, 168_000_000),
+            ("gpt-5-pro", .short, 15_000_000, 120_000_000),
+            ("gpt-5.4", .long, 5_000_000, 22_500_000),
+            ("gpt-5.5-2026-04-23", .long, 10_000_000, 45_000_000),
+            ("gpt-5.5-pro", .long, 60_000_000, 270_000_000),
+            ("gpt-5.4-pro-batch", .long, 30_000_000, 135_000_000),
+            ("gpt-5.3-codex-fast", .short, 3_500_000, 28_000_000),
+            ("gpt-5.5-batch", .long, 5_000_000, 22_500_000),
+            ("gpt-5.4-mini-flex", .short, 375_000, 2_250_000)
         ]
 
-        for (model, input, output) in cases {
+        for (model, context, input, output) in cases {
             let match = try XCTUnwrap(PricingCatalog.officialAPI.match(
                 model: model,
-                at: Date(timeIntervalSince1970: 1_790_208_000)
-            ))
+                at: Date(timeIntervalSince1970: 1_790_208_000), context: context
+            ), model)
             XCTAssertEqual(match.rate.inputMicrosPerMillion, input, model)
             XCTAssertEqual(match.rate.outputMicrosPerMillion, output, model)
         }
@@ -226,6 +240,11 @@ final class CostEstimatorTests: XCTestCase {
         )))
 
         XCTAssertEqual(estimate.amount.micros, 12_500_000)
+        let mixed = snapshot(model: "claude-sonnet-4-5", inputTokens: 10, cachedInputTokens: 30,
+                             cacheWriteTokens: 25, longCacheWriteTokens: 10, outputTokens: 40, reasoningTokens: 0)
+        let coverage = try XCTUnwrap(estimator.estimateKnown(for: [mixed]))
+        XCTAssertEqual(coverage.amount.micros, 755)
+        XCTAssertEqual(coverage.totalTokens, 105)
     }
 
     func testGPT6AstraCatalogMatchesEveryOfficialPriceColumn() throws {
@@ -280,6 +299,9 @@ final class CostEstimatorTests: XCTestCase {
     func testClaude55AndFableMythosPricesIncludeCacheAndSupportedTiers() throws {
         let cases: [(String, PricingContext, TokenPriceRate)] = [
             ("claude-opus-5-5", .short, priceRate(4, 0.2, 5, 20)),
+            ("antigravity/claude-opus-5-5-high", .short, priceRate(4, 0.2, 5, 20)),
+            ("antigravity/claude-sonnet-5-5-max", .short, priceRate(2, 0.1, 2.5, 10)),
+            ("claude-opus-5-fast", .short, priceRate(10, 1, 12.5, 50)),
             ("anthropic/claude-opus-5.5-fast", .long, priceRate(8, 0.4, 10, 40)),
             ("claude-sonnet-5-5", .long, priceRate(2, 0.1, 2.5, 10)),
             ("claude-sonnet-5.5-batch", .short, priceRate(1, 0.05, 1.25, 5)),
@@ -327,6 +349,11 @@ final class CostEstimatorTests: XCTestCase {
                 XCTAssertEqual(match.rate.outputMicrosPerMillion, Int64((output * factor * 1e6).rounded()), id)
                 XCTAssertEqual(match.rate.cachedInputMicrosPerMillion, Int64((cached * factor * 1e6).rounded()), id)
                 XCTAssertNil(match.rate.cacheWriteInputMicrosPerMillion, id)
+                let newRate = try XCTUnwrap(PricingCatalog.officialAPI.match(
+                    model: id, at: Date(timeIntervalSince1970: 1_799_712_000)
+                ), id).rate
+                let write = Int64((input * factor * 1_250_000).rounded())
+                XCTAssertEqual(newRate.cacheWriteInputMicrosPerMillion, suffix == "-batch" ? nil : write, id)
             }
         }
     }
@@ -342,14 +369,48 @@ final class CostEstimatorTests: XCTestCase {
     }
 
     func testNewProviderPricesRestoreCoverageWithoutGuessingUnknownTiers() throws {
-        let rows = [snapshot(model: "anthropic/claude-opus-5.5"), snapshot(model: "models/gemini-4-carbon")]
+        let rows = [snapshot(model: "anthropic/claude-opus-5.5"),
+                    snapshot(model: "models/gemini-4-carbon", recordedAt: Date(timeIntervalSince1970: 1_796_083_200))]
         let result = try XCTUnwrap(estimator.estimateKnown(for: rows))
         XCTAssertEqual(result.amount.micros, 49_200_000 + 48_200_000)
         XCTAssertEqual(result.pricedTokens, 10_000_000)
         XCTAssertTrue(result.isComplete)
         for id in ["claude-opus-5-5-priority", "claude-haiku-5-5-fast", "claude-fable-5-1-fast",
-                   "claude-sonnet-5-5-flex", "gemini-4-neon-fast", "gemini-4-carbon-ultrafast", "gemini-4-unknown"] {
+                   "claude-sonnet-5-5-flex", "gemini-4-neon-fast", "gemini-4-carbon-ultrafast", "gemini-4-unknown",
+                   "grok-4.7-fast", "kimi-k3.1-pro-highspeed-batch", "mimo-v2.6-pro-ultraspeed-batch", "auto"] {
             XCTAssertNil(estimator.estimate(for: snapshot(model: id)), id)
+        }
+        let prices: [(String, Int64, Int64, Int64)] = [
+            ("xai/grok-4.7", 2_000_000, 6_000_000, 500_000),
+            ("deepseek-flash", 150_000, 600_000, 3_000),
+            ("deepseek-v4-pro-0813", 660_000, 1_980_000, 22_000),
+            ("MiniMax-M4", 800_000, 3_100_000, 50_000),
+            ("moonshotai/kimi-k3.1-pro", 2_000_000, 10_000_000, 200_000),
+            ("mimo-v2.6-pro", 435_000, 870_000, 3_600),
+            ("z-ai/glm-5.4", 1_400_000, 4_400_000, 260_000),
+            ("glm-5.3-flashx-legal", 370_000, 1_250_000, 75_000),
+            ("glm-4.7-flashx", 70_000, 400_000, 10_000),
+            ("glm-4.5-x", 2_200_000, 8_900_000, 450_000),
+            ("glm-4.5-air", 200_000, 1_100_000, 30_000),
+            ("glm-4.5-airx", 1_100_000, 4_500_000, 220_000),
+            ("qwen4-max", 1_500_000, 4_500_000, 75_000),
+            ("mistral-large-4-0", 700_000, 2_100_000, 70_000),
+            ("global.amazon.ergo-1.0", 1_000_000, 3_000_000, 30_000),
+            ("muse-spark-1.3", 1_250_000, 4_250_000, 150_000)
+        ]
+        let date = Date(timeIntervalSince1970: 1_797_292_800)
+        for (model, input, output, cached) in prices {
+            let rate = try XCTUnwrap(PricingCatalog.officialAPI.match(model: model, at: date), model).rate
+            XCTAssertEqual(rate.inputMicrosPerMillion, input, model)
+            XCTAssertEqual(rate.outputMicrosPerMillion, output, model)
+            XCTAssertEqual(rate.cachedInputMicrosPerMillion, cached, model)
+        }
+        for (time, price): (TimeInterval, Int64) in [
+            (0, 150_000), (3_600, 300_000), (14_400, 150_000), (21_600, 300_000), (36_000, 150_000),
+            (349_200, 150_000), (1_472_400, 150_000)
+        ] {
+            let match = PricingCatalog.officialAPI.match(model: "deepseek-v4-flash", at: date.addingTimeInterval(time))
+            XCTAssertEqual(match?.rate.inputMicrosPerMillion, price, "UTC offset \(time)")
         }
     }
 
@@ -357,7 +418,7 @@ final class CostEstimatorTests: XCTestCase {
         let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(model: "claude-sonnet-4-5")))
 
         XCTAssertEqual(estimate.matchedModel, "claude-sonnet-4-5")
-        XCTAssertEqual(estimate.amount.micros, 36_300_000)
+        XCTAssertEqual(estimate.amount.micros, 37_050_000)
     }
 
     func testPricesVersionedClaudeModelFromOpenCodeProviderIdentifier() throws {
@@ -366,25 +427,25 @@ final class CostEstimatorTests: XCTestCase {
         )))
 
         XCTAssertEqual(estimate.matchedModel, "claude-sonnet-4-5")
-        XCTAssertEqual(estimate.amount.micros, 36_300_000)
+        XCTAssertEqual(estimate.amount.micros, 37_050_000)
     }
 
-    func testClaudeSonnet5UsesIntroductoryPriceBeforeSeptember2026() throws {
+    func testClaudeSonnet5IncludesCacheCreationBeforeSeptember2026() throws {
         let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(
             model: "claude-sonnet-5",
             recordedAt: Date(timeIntervalSince1970: 1_788_220_799)
         )))
 
-        XCTAssertEqual(estimate.amount.micros, 24_200_000)
+        XCTAssertEqual(estimate.amount.micros, 24_700_000)
     }
 
-    func testClaudeSonnet5UsesStandardPriceStartingSeptember2026() throws {
+    func testClaudeSonnet5DoesNotIncreaseInSeptember2026() throws {
         let estimate = try XCTUnwrap(estimator.estimate(for: snapshot(
             model: "claude-sonnet-5",
             recordedAt: Date(timeIntervalSince1970: 1_788_220_800)
         )))
 
-        XCTAssertEqual(estimate.amount.micros, 36_300_000)
+        XCTAssertEqual(estimate.amount.micros, 24_700_000)
     }
 
     func testPricesGeminiProFromGeminiCLIIdentifier() throws {
@@ -392,6 +453,23 @@ final class CostEstimatorTests: XCTestCase {
 
         XCTAssertEqual(estimate.matchedModel, "gemini-2-5-pro")
         XCTAssertEqual(estimate.amount.micros, 22_625_000)
+        let cases: [(String, TimeInterval, Int64, Int64)] = [
+            ("gemini-2.5-pro", 1_796_083_199, 2_500_000, 15_000_000),
+            ("gemini-2.5-pro", 1_796_083_200, 750_000, 3_750_000),
+            ("gemini-3.1-pro-preview-customtools", 1_796_083_200, 4_000_000, 18_000_000),
+            ("gemini-3.6-flash", 1_798_761_599, 750_000, 3_750_000),
+            ("gemini-3.8-flash", 1_798_761_600, 1_500_000, 7_500_000),
+            ("gemini-3.7-flash-batch", 1_796_083_200, 375_000, 1_875_000),
+            ("gemini-4-argon", 1_796_083_199, 2_000_000, 10_000_000),
+            ("gemini-4-neon-xhigh", 1_796_083_200, 3_000_000, 15_000_000)
+        ]
+        for (model, time, input, output) in cases {
+            let rate = try XCTUnwrap(PricingCatalog.officialAPI.match(
+                model: model, at: Date(timeIntervalSince1970: time), context: .long
+            ), model).rate
+            XCTAssertEqual(rate.inputMicrosPerMillion, input, model)
+            XCTAssertEqual(rate.outputMicrosPerMillion, output, model)
+        }
     }
 
     func testPricesGeminiModelFromOpenCodeProviderIdentifier() throws {
@@ -404,11 +482,11 @@ final class CostEstimatorTests: XCTestCase {
     }
 
     func testCatalogRetainsOfficialVerificationMetadata() {
-        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-14-v6")
-        XCTAssertEqual(PricingCatalog.officialAPI.sourceURLs.count, 3)
+        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-15-v7")
+        XCTAssertGreaterThanOrEqual(Set(PricingCatalog.officialAPI.sourceURLs).count, 13)
         XCTAssertEqual(
             PricingCatalog.officialAPI.verifiedAt,
-            Date(timeIntervalSince1970: 1_797_206_400)
+            Date(timeIntervalSince1970: 1_797_292_800)
         )
     }
 
@@ -452,7 +530,7 @@ final class CostEstimatorTests: XCTestCase {
             snapshot(model: "gpt-5.6-sol-flex")
         ]))
 
-        XCTAssertEqual(total.micros, 74_100_000)
+        XCTAssertEqual(total.micros, 107_625_000)
     }
 
     func testAggregateCostIsUnavailableWhenAnyModelIsUnknown() {
@@ -468,7 +546,7 @@ final class CostEstimatorTests: XCTestCase {
 
         let result = try XCTUnwrap(estimator.estimateKnown(for: [known, unknown]))
 
-        XCTAssertEqual(result.amount.micros, 49_400_000)
+        XCTAssertEqual(result.amount.micros, 71_750_000)
         XCTAssertEqual(result.pricedTokens, 5_000_000)
         XCTAssertEqual(result.totalTokens, 10_000_000)
         XCTAssertFalse(result.isComplete)
@@ -486,6 +564,7 @@ final class CostEstimatorTests: XCTestCase {
         inputTokens: Int64 = 1_000_000,
         cachedInputTokens: Int64 = 1_000_000,
         cacheWriteTokens: Int64 = 1_000_000,
+        longCacheWriteTokens: Int64 = 0,
         outputTokens: Int64 = 1_000_000,
         reasoningTokens: Int64 = 1_000_000,
         recordedAt: Date = Date(timeIntervalSince1970: 0),
@@ -503,7 +582,8 @@ final class CostEstimatorTests: XCTestCase {
             totalTokens: 0,
             recordedAt: recordedAt,
             accuracy: .exact,
-            pricingContext: pricingContext
+            pricingContext: pricingContext,
+            longCacheWriteTokens: longCacheWriteTokens
         )
     }
 

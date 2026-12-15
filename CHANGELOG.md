@@ -4,6 +4,8 @@
 
 ### Added
 
+- Expanded the bundled text pricing catalog with selected Grok, DeepSeek, MiniMax, Kimi, MiMo, Qwen, GLM, Mistral, Amazon Ergo and Meta Muse models, including DeepSeek peak and off-peak pricing.
+- Recognize more GPT, Claude, Gemini and Antigravity model identifiers and service tiers. Apply scheduled Gemini Flash and Gemini 4 cache-write price changes without a network request.
 - Discover Antigravity relay accounts on macOS and show per-account model-group quotas and resets in the dashboard, menu bar and account sheet. Older Sub2API servers can report per-model balances instead.
 - Show equal-account estimates for each Antigravity relay model group’s 5-hour and weekly windows, including coverage and earliest reset, above individual account readings.
 - Align the Codex and Antigravity relay summary cards. Antigravity shows the mean of each account’s limiting window per model group and opens its own detail tab.
@@ -22,6 +24,8 @@
 
 ### Fixed
 
+- Split overview and trend estimates by effective price and per-request context length, so crossing a promotion boundary no longer reprices earlier calls at the last rate. Corrected GPT-5.6 Sol and Claude Sonnet 5 historical estimates.
+- Read nested Codex usage details and distinguish long-lived cache writes in Codex and Claude Code without adding them to token totals twice. Existing records without duration details keep the short-duration estimate.
 - Added missing Claude Opus/Sonnet/Haiku 5.5, Fable/Mythos 5.1 and 5.2, and Gemini 4 Carbon/Argon/Neon/Hydrogen text prices. The overview and trends apply Haiku's 100,000-token threshold to each prompt, including cache reads and writes.
 - Restored cost estimates and pricing coverage for recorded `gpt-6.3-astra` usage with official short- and long-context Standard, Fast and Batch rates.
 - Persisted Dock and launch-at-login choices in a fixed preferences domain across bundled and development launches, with migration that preserves newer settings. Kept launch-at-login choices when macOS registration fails, restored saved choices on startup without duplicate registration, and displayed pending approval or registration failures in Settings.

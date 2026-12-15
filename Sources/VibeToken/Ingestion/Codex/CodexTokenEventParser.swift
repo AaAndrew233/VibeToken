@@ -44,20 +44,41 @@ struct CodexTokenEventParser: Sendable {
         }
     }
 
+    private struct CacheWrites: Decodable {
+        let ttl_30m_tokens: Int64?
+        let ttl_12h_tokens: Int64?
+    }
+
+    private struct InputDetails: Decodable {
+        let cached_tokens: Int64?
+        let cache_write_tokens: Int64?
+        let cache_write_tokens_details: CacheWrites?
+    }
+
+    private struct OutputDetails: Decodable {
+        let reasoning_tokens: Int64?
+    }
+
     private struct RawUsage: Decodable {
         let inputTokens: Int64
-        let cachedInputTokens: Int64
-        let cacheWriteInputTokens: Int64
+        let cachedInputTokens: Int64?
+        let cacheWriteInputTokens: Int64?
+        let inputDetails: InputDetails?
+        let writeDetails: CacheWrites?
         let outputTokens: Int64
-        let reasoningOutputTokens: Int64
+        let reasoningOutputTokens: Int64?
+        let outputDetails: OutputDetails?
         let totalTokens: Int64
 
         enum CodingKeys: String, CodingKey {
             case inputTokens = "input_tokens"
             case cachedInputTokens = "cached_input_tokens"
             case cacheWriteInputTokens = "cache_write_input_tokens"
+            case inputDetails = "input_tokens_details"
+            case writeDetails = "cache_write_tokens_details"
             case outputTokens = "output_tokens"
             case reasoningOutputTokens = "reasoning_output_tokens"
+            case outputDetails = "output_tokens_details"
             case totalTokens = "total_tokens"
         }
     }
@@ -271,8 +292,15 @@ struct CodexTokenEventParser: Sendable {
         let normalizedCumulative = Self.normalize(rawCumulative)
         let isDuplicateEmission = rawCumulative.totalTokens > 0
             && rawCumulative.totalTokens == rawCumulativeTotal
-        let delta = info.lastTokenUsage.map(Self.normalize)
-            ?? normalizedCumulative.delta(from: cumulative)
+        let delta: TokenUsageCounters
+        if let last = info.lastTokenUsage {
+            // 仅累计记录带有 TTL 时，必须先确认增量与本次请求一致。
+            let difference = normalizedCumulative.delta(from: cumulative)
+            let fallback = difference.totalTokens == last.totalTokens ? difference.longCacheWriteTokens : 0
+            delta = Self.normalize(last, fallbackLongWrites: fallback)
+        } else {
+            delta = normalizedCumulative.delta(from: cumulative)
+        }
         cumulative = normalizedCumulative
         rawCumulativeTotal = rawCumulative.totalTokens
         latestSnapshot = Self.snapshot(
@@ -347,15 +375,19 @@ struct CodexTokenEventParser: Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func normalize(_ usage: RawUsage) -> TokenUsageCounters {
+    private static func normalize(_ usage: RawUsage, fallbackLongWrites: Int64 = 0) -> TokenUsageCounters {
         let input = max(0, usage.inputTokens)
-        let cached = min(input, max(0, usage.cachedInputTokens))
+        let cached = min(input, max(0, usage.cachedInputTokens ?? usage.inputDetails?.cached_tokens ?? 0))
         let afterCached = input - cached
-        let cacheWrite = min(afterCached, max(0, usage.cacheWriteInputTokens))
+        let details = usage.inputDetails?.cache_write_tokens_details ?? usage.writeDetails
+        let longWrites = max(0, details?.ttl_12h_tokens ?? (details == nil ? fallbackLongWrites : 0))
+        let splitTotal = saturatingAdd(max(0, details?.ttl_30m_tokens ?? 0), longWrites)
+        let writes = usage.cacheWriteInputTokens ?? usage.inputDetails?.cache_write_tokens ?? splitTotal
+        let cacheWrite = min(afterCached, max(0, writes))
         let nonCachedInput = afterCached - cacheWrite
 
         let output = max(0, usage.outputTokens)
-        let reasoning = min(output, max(0, usage.reasoningOutputTokens))
+        let reasoning = min(output, max(0, usage.reasoningOutputTokens ?? usage.outputDetails?.reasoning_tokens ?? 0))
         let visibleOutput = output - reasoning
         let fallbackTotal = saturatingAdd(input, output)
 
@@ -365,7 +397,8 @@ struct CodexTokenEventParser: Sendable {
             cacheWriteTokens: cacheWrite,
             outputTokens: visibleOutput,
             reasoningTokens: reasoning,
-            totalTokens: usage.totalTokens > 0 ? usage.totalTokens : fallbackTotal
+            totalTokens: usage.totalTokens > 0 ? usage.totalTokens : fallbackTotal,
+            longCacheWriteTokens: longWrites
         )
     }
 
@@ -386,7 +419,8 @@ struct CodexTokenEventParser: Sendable {
             reasoningTokens: counters.reasoningTokens,
             totalTokens: counters.totalTokens,
             recordedAt: recordedAt,
-            accuracy: .exact
+            accuracy: .exact,
+            longCacheWriteTokens: counters.longCacheWriteTokens
         )
     }
 

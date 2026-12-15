@@ -4,6 +4,7 @@ struct PricingCatalog: Sendable {
     let version: String
     let verifiedAt: Date
     let sourceURLs: [String]
+    let effectiveBoundaries: [Date]
     private let rules: [String: [ModelPricingRule]]
     private let aliases: [String: String]
 
@@ -17,6 +18,7 @@ struct PricingCatalog: Sendable {
         self.version = version
         self.verifiedAt = verifiedAt
         self.sourceURLs = sourceURLs
+        self.effectiveBoundaries = Set(rules.flatMap { [$0.effectiveFrom, $0.effectiveUntil] }.compactMap { $0 }).sorted()
         self.rules = Dictionary(grouping: rules, by: \.canonicalModel)
             .mapValues { periods in
                 periods.sorted {
@@ -48,26 +50,27 @@ struct PricingCatalog: Sendable {
             return isAfterStart && isBeforeEnd
         }) else { return nil }
         // 明确带档位的模型只能使用已公布的对应价格，不能静默降为 Standard。
-        if let tier, rule.tierRates[tier] == nil, rule.longContextTierRates[tier] == nil {
-            return nil
-        }
-        let matchedTier = tier
+        let usesLongRate = context == .long && rule.longContextRate != nil
         let rate: TokenPriceRate
-        if let matchedTier {
-            rate = context == .long
-                ? rule.longContextTierRates[matchedTier]
-                    ?? rule.tierRates[matchedTier]
-                    ?? rule.longContextRate
-                    ?? rule.standardRate
-                : rule.tierRates[matchedTier] ?? rule.standardRate
+        if let tier {
+            let tiers = usesLongRate ? rule.longContextTierRates : rule.tierRates
+            guard let tierRate = tiers[tier] else { return nil }
+            rate = tierRate
         } else {
             rate = context == .long ? rule.longContextRate ?? rule.standardRate : rule.standardRate
         }
 
+        let effectiveRate: TokenPriceRate
+        if canonicalModel == "deepseek-flash" || canonicalModel == "deepseek-v4-pro" {
+            guard let multiplier = DeepSeekPricing.multiplier(at: date) else { return nil }
+            effectiveRate = rate.scaled(by: multiplier)
+        } else {
+            effectiveRate = rate
+        }
         return MatchedModelPricing(
             canonicalModel: canonicalModel,
-            tier: matchedTier,
-            rate: rate,
+            tier: tier,
+            rate: effectiveRate,
             catalogVersion: version
         )
     }
@@ -82,14 +85,27 @@ struct PricingCatalog: Sendable {
 extension PricingCatalog {
     // 2027-03-01 00:00 America/Los_Angeles，按官方公布的优惠截止时间切换。
     private static let gpt62UltrafastPromotionEnd = Date(timeIntervalSince1970: 1_803_888_000)
+    // 只标注日期的价格变更按 UTC 零点估算，生效区间左闭右开。
+    private static let solPromotionStart = Date(timeIntervalSince1970: 1_787_270_400) // 2026-08-21
+    private static let solPromotionEnd = Date(timeIntervalSince1970: 1_795_996_800) // 2026-11-30
 
     static let officialAPI = PricingCatalog(
-        version: "official-api-2026-12-14-v6",
-        verifiedAt: Date(timeIntervalSince1970: 1_797_206_400),
+        version: "official-api-2026-12-15-v7",
+        verifiedAt: Date(timeIntervalSince1970: 1_797_292_800),
         sourceURLs: [
             "https://developers.openai.com/api/docs/pricing/",
             "https://platform.claude.com/docs/en/about-claude/pricing",
-            "https://ai.google.dev/gemini-api/docs/pricing"
+            "https://aistudio.google.com/docs/pricing",
+            "https://docs.grok.com/developers/pricing",
+            "https://api-docs.deepseek.com/quick_start/pricing/",
+            "https://platform.minimax.io/docs/pricing/overview",
+            "https://platform.kimi.ai/docs/pricing/chat",
+            "https://mimo.mi.com/docs/en-US/price/pay-as-you-go.md",
+            "https://docs.z.ai/guides/overview/pricing",
+            "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+            "https://docs.mistral.ai/inference/pricing",
+            "https://aws.amazon.com/products/ergo/pricing/",
+            "https://dev.meta.ai/products/meta-model-api"
         ],
         rules: [
             // OpenAI / Codex. GPT-6.3 Astra verified 2026-12-14; cache writes use the 30m column.
@@ -174,25 +190,38 @@ extension PricingCatalog {
             rule("gpt-5", 1_250_000, 10_000_000, 125_000),
             rule("gpt-5-mini", 250_000, 2_000_000, 25_000),
             rule("gpt-5-nano", 50_000, 400_000, 5_000),
-            rule("gpt-5.1", 1_250_000, 10_000_000, 125_000),
-            rule("gpt-5.2", 1_750_000, 14_000_000, 175_000),
-            rule("gpt-5.3-codex", 1_750_000, 14_000_000, 175_000),
-            rule("gpt-5.4", 2_500_000, 15_000_000, 250_000),
-            rule("gpt-5.4-mini", 750_000, 4_500_000, 75_000),
-            rule("gpt-5.4-nano", 200_000, 1_250_000, 20_000),
+            rule("gpt-5.1", 1_250_000, 10_000_000, 125_000, tiers: openAITiers(
+                fast: rate(2_500_000, 20_000_000, 250_000), discounted: rate(625_000, 5_000_000, 62_500))),
+            rule("gpt-5.2", 1_750_000, 14_000_000, 175_000, tiers: openAITiers(
+                fast: rate(3_500_000, 28_000_000, 350_000), discounted: rate(875_000, 7_000_000, 87_500))),
+            rule("gpt-5.3-codex", 1_750_000, 14_000_000, 175_000,
+                 tiers: openAITiers(fast: rate(3_500_000, 28_000_000, 350_000))),
             rule(
-                "gpt-5.5",
-                5_000_000,
-                30_000_000,
-                500_000,
-                tiers: [
-                    "priority": rate(12_500_000, 75_000_000, 1_250_000),
-                    "flex": rate(2_500_000, 15_000_000, 250_000)
-                ]
+                "gpt-5.4", 2_500_000, 15_000_000, 250_000,
+                tiers: openAITiers(fast: rate(5_000_000, 30_000_000, 500_000),
+                                   discounted: rate(1_250_000, 7_500_000, 130_000)),
+                longContextRate: rate(5_000_000, 22_500_000, 500_000),
+                longContextTierRates: openAITiers(discounted: rate(2_500_000, 11_250_000, 250_000))
             ),
-            rule("gpt-5.5-pro", 30_000_000, 180_000_000, nil),
-            rule("gpt-5.4-pro", 30_000_000, 180_000_000, nil),
-            rule("gpt-5.2-pro", 21_000_000, 168_000_000, nil),
+            rule("gpt-5.4-mini", 750_000, 4_500_000, 75_000, tiers: openAITiers(
+                fast: rate(1_500_000, 9_000_000, 150_000), discounted: rate(375_000, 2_250_000, 37_500))),
+            rule("gpt-5.4-nano", 200_000, 1_250_000, 20_000,
+                 tiers: openAITiers(discounted: rate(100_000, 625_000, 10_000))),
+            rule(
+                "gpt-5.5", 5_000_000, 30_000_000, 500_000,
+                tiers: openAITiers(fast: rate(12_500_000, 75_000_000, 1_250_000),
+                                   discounted: rate(2_500_000, 15_000_000, 250_000)),
+                longContextRate: rate(10_000_000, 45_000_000, 1_000_000),
+                longContextTierRates: openAITiers(discounted: rate(5_000_000, 22_500_000, 500_000))
+            ),
+            rule("gpt-5.5-pro", 30_000_000, 180_000_000, nil,
+                 tiers: openAITiers(discounted: rate(15_000_000, 90_000_000, nil)),
+                 longContextRate: rate(60_000_000, 270_000_000, nil)),
+            rule("gpt-5.4-pro", 30_000_000, 180_000_000, nil,
+                 tiers: openAITiers(discounted: rate(15_000_000, 90_000_000, nil)),
+                 longContextRate: rate(60_000_000, 270_000_000, nil),
+                 longContextTierRates: openAITiers(discounted: rate(30_000_000, 135_000_000, nil))),
+            rule("gpt-5.2-pro", 21_000_000, 168_000_000, nil, tiers: ["batch": rate(10_500_000, 84_000_000, nil)]),
             rule("gpt-5-pro", 15_000_000, 120_000_000, nil),
             contextPricedRule(
                 "gpt-6-astra",
@@ -223,15 +252,9 @@ extension PricingCatalog {
                 fastShort: rate(200_000, 1_000_000, 20_000, 250_000),
                 fastLong: rate(400_000, 1_500_000, 40_000, 500_000)
             ),
-            contextPricedRule(
-                "gpt-5.6-sol",
-                standardShort: rate(4_000_000, 20_000_000, 400_000, 5_000_000),
-                standardLong: rate(8_000_000, 30_000_000, 800_000, 10_000_000),
-                flexShort: rate(2_000_000, 10_000_000, 200_000, 2_500_000),
-                flexLong: rate(4_000_000, 15_000_000, 400_000, 5_000_000),
-                fastShort: rate(8_000_000, 40_000_000, 800_000, 10_000_000),
-                fastLong: rate(16_000_000, 60_000_000, 1_600_000, 20_000_000)
-            ),
+            solRule(until: solPromotionStart),
+            solRule(from: solPromotionStart, until: solPromotionEnd, promotional: true),
+            solRule(from: solPromotionEnd),
             contextPricedRule(
                 "gpt-5.6-terra",
                 standardShort: rate(2_000_000, 12_000_000, 200_000, 2_500_000),
@@ -258,6 +281,16 @@ extension PricingCatalog {
             rule("gpt-5.1-codex-mini", 250_000, 2_000_000, 25_000),
             rule("gpt-5.1-codex-max", 1_250_000, 10_000_000, 125_000),
             rule("codex-mini-latest", 1_500_000, 6_000_000, 375_000),
+            rule("chat-latest", 5_000_000, 30_000_000, 500_000),
+            rule("gpt-5-search-api", 1_250_000, 10_000_000, 125_000),
+            rule("gpt-4.1", 2_000_000, 8_000_000, 500_000, tiers: openAITiers(
+                fast: rate(3_500_000, 14_000_000, 875_000), batch: rate(1_000_000, 4_000_000, nil))),
+            rule("gpt-4.1-mini", 400_000, 1_600_000, 100_000, tiers: openAITiers(
+                fast: rate(700_000, 2_800_000, 175_000), batch: rate(200_000, 800_000, nil))),
+            rule("gpt-4o", 2_500_000, 10_000_000, 1_250_000, tiers: openAITiers(
+                fast: rate(4_250_000, 17_000_000, 2_125_000), batch: rate(1_250_000, 5_000_000, nil))),
+            rule("gpt-4o-mini", 150_000, 600_000, 75_000, tiers: openAITiers(
+                fast: rate(250_000, 1_000_000, 125_000), batch: rate(75_000, 300_000, nil))),
 
             // Anthropic. These entries use the 5-minute write price; logs merge cache TTLs.
             claudeRule("claude-fable-5-2", rate(8_000_000, 40_000_000, 200_000, 10_000_000), fast: true),
@@ -270,55 +303,26 @@ extension PricingCatalog {
                 "claude-haiku-5-5", rate(100_000, 500_000, 10_000, 125_000),
                 long: rate(500_000, 2_500_000, 50_000, 625_000)
             ),
-            // Older entries retain the normal input-rate estimate for cache creation.
-            rule("claude-fable-5", 10_000_000, 50_000_000, 1_000_000),
-            rule("claude-mythos-5", 10_000_000, 50_000_000, 1_000_000),
-            rule("claude-opus-5", 5_000_000, 25_000_000, 500_000),
-            rule("claude-opus-4-8", 5_000_000, 25_000_000, 500_000),
-            rule("claude-opus-4-7", 5_000_000, 25_000_000, 500_000),
-            rule("claude-opus-4-6", 5_000_000, 25_000_000, 500_000),
-            rule("claude-opus-4-5", 5_000_000, 25_000_000, 500_000),
-            rule("claude-opus-4-1", 15_000_000, 75_000_000, 1_500_000),
-            rule("claude-opus-4", 15_000_000, 75_000_000, 1_500_000),
-            rule(
-                "claude-sonnet-5",
-                2_000_000,
-                10_000_000,
-                200_000,
-                effectiveUntil: Date(timeIntervalSince1970: 1_788_220_800)
-            ),
-            rule(
-                "claude-sonnet-5",
-                3_000_000,
-                15_000_000,
-                300_000,
-                effectiveFrom: Date(timeIntervalSince1970: 1_788_220_800)
-            ),
-            rule("claude-sonnet-4-6", 3_000_000, 15_000_000, 300_000),
-            rule("claude-sonnet-4-5", 3_000_000, 15_000_000, 300_000),
-            rule("claude-sonnet-4", 3_000_000, 15_000_000, 300_000),
-            rule("claude-haiku-4-5", 1_000_000, 5_000_000, 100_000),
-            rule("claude-haiku-3-5", 800_000, 4_000_000, 80_000),
-
-            // Google Gemini. Text rates are used for coding-tool telemetry.
-            gemini4Rule("gemini-4-carbon", 4_000_000, 20_000_000, 200_000),
-            gemini4Rule("gemini-4-argon", 4_000_000, 20_000_000, 200_000),
-            gemini4Rule("gemini-4-neon", 3_000_000, 15_000_000, 150_000),
-            gemini4Rule("gemini-4-hydrogen", 1_500_000, 7_500_000, 75_000),
-            rule("gemini-3-6-flash", 1_500_000, 7_500_000, 150_000),
-            rule("gemini-3-5-flash", 1_500_000, 9_000_000, 150_000),
-            rule("gemini-3-5-flash-lite", 300_000, 2_500_000, 30_000),
-            rule("gemini-3-1-pro-preview", 2_000_000, 12_000_000, 200_000),
-            rule("gemini-3-1-flash-lite", 250_000, 1_500_000, 25_000),
-            rule("gemini-3-flash-preview", 500_000, 3_000_000, 50_000),
-            rule("gemini-2-5-pro", 1_250_000, 10_000_000, 125_000),
-            rule("gemini-2-5-flash", 300_000, 2_500_000, 30_000),
-            rule("gemini-2-5-flash-lite", 100_000, 400_000, 10_000),
-            rule("gemini-2-0-flash", 100_000, 400_000, 25_000),
-            rule("gemini-2-0-flash-lite", 75_000, 300_000, nil)
-        ],
+            claudeRule("claude-fable-5", rate(10_000_000, 50_000_000, 1_000_000, 12_500_000)),
+            claudeRule("claude-mythos-5", rate(10_000_000, 50_000_000, 1_000_000, 12_500_000)),
+            claudeRule("claude-opus-5", rate(5_000_000, 25_000_000, 500_000, 6_250_000), fast: true),
+            claudeRule("claude-opus-4-8", rate(5_000_000, 25_000_000, 500_000, 6_250_000)),
+            claudeRule("claude-opus-4-7", rate(5_000_000, 25_000_000, 500_000, 6_250_000)),
+            claudeRule("claude-opus-4-6", rate(5_000_000, 25_000_000, 500_000, 6_250_000)),
+            claudeRule("claude-opus-4-5", rate(5_000_000, 25_000_000, 500_000, 6_250_000)),
+            claudeRule("claude-opus-4-1", rate(15_000_000, 75_000_000, 1_500_000, 18_750_000)),
+            claudeRule("claude-opus-4", rate(15_000_000, 75_000_000, 1_500_000, 18_750_000)),
+            claudeRule("claude-sonnet-5", rate(2_000_000, 10_000_000, 200_000, 2_500_000)),
+            claudeRule("claude-sonnet-4-6", rate(3_000_000, 15_000_000, 300_000, 3_750_000)),
+            claudeRule("claude-sonnet-4-5", rate(3_000_000, 15_000_000, 300_000, 3_750_000)),
+            claudeRule("claude-sonnet-4", rate(3_000_000, 15_000_000, 300_000, 3_750_000)),
+            claudeRule("claude-haiku-4-5", rate(1_000_000, 5_000_000, 100_000, 1_250_000)),
+            claudeRule("claude-haiku-3-5", rate(800_000, 4_000_000, 80_000, 1_000_000))
+        ] + geminiRules() + additionalTextRules(),
         aliases: [
             "gpt-6": "gpt-6-astra",
+            "gpt-5.4-2026-03-05": "gpt-5.4",
+            "gpt-5.5-2026-04-23": "gpt-5.5",
             "gpt-5.6": "gpt-5.6-sol",
             "gpt-5-6": "gpt-5.6-sol",
             "gpt-5-6-sol": "gpt-5.6-sol",
@@ -331,6 +335,9 @@ extension PricingCatalog {
             "claude-opus-5.5": "claude-opus-5-5",
             "claude-sonnet-5.5": "claude-sonnet-5-5",
             "claude-haiku-5.5": "claude-haiku-5-5",
+            "claude-opus-5-5-high": "claude-opus-5-5",
+            "claude-sonnet-5-5-max": "claude-sonnet-5-5",
+            "gemini-4-neon-xhigh": "gemini-4-neon",
             "claude-opus-4.8": "claude-opus-4-8",
             "claude-opus-4.7": "claude-opus-4-7",
             "claude-opus-4.6": "claude-opus-4-6",
@@ -346,22 +353,30 @@ extension PricingCatalog {
             "claude-sonnet-4-20250514": "claude-sonnet-4",
             "claude-sonnet-4-5-20250929": "claude-sonnet-4-5",
             "claude-haiku-4-5-20251001": "claude-haiku-4-5",
+            "gemini-3.8-flash": "gemini-3-8-flash",
+            "gemini-3.7-flash": "gemini-3-7-flash",
             "gemini-3.6-flash": "gemini-3-6-flash",
             "gemini-3.5-flash": "gemini-3-5-flash",
             "gemini-3.5-flash-lite": "gemini-3-5-flash-lite",
             "gemini-3.1-pro-preview": "gemini-3-1-pro-preview",
             "gemini-3.1-pro-preview-customtools": "gemini-3-1-pro-preview",
+            "gemini-3-1-pro-preview-customtools": "gemini-3-1-pro-preview",
             "gemini-3.1-flash-lite": "gemini-3-1-flash-lite",
             "gemini-2.5-pro": "gemini-2-5-pro",
             "gemini-2.5-flash": "gemini-2-5-flash",
             "gemini-2.5-flash-lite": "gemini-2-5-flash-lite",
             "gemini-2.5-flash-lite-preview-09-2025": "gemini-2-5-flash-lite",
             "gemini-2.0-flash": "gemini-2-0-flash",
-            "gemini-2.0-flash-lite": "gemini-2-0-flash-lite"
+            "gemini-2.0-flash-lite": "gemini-2-0-flash-lite",
+            "deepseek-v4-flash": "deepseek-flash",
+            "deepseek-v4-flash-vision-exp": "deepseek-flash",
+            "deepseek-v4.1-flash-1214": "deepseek-flash",
+            "deepseek-v4-pro-0813": "deepseek-v4-pro",
+            "mistral-large-4-0": "mistral-large-4"
         ]
     )
 
-    private static func rule(
+    static func rule(
         _ model: String,
         _ input: Int64,
         _ output: Int64,
@@ -401,14 +416,23 @@ extension PricingCatalog {
         )
     }
 
-    private static func gemini4Rule(
-        _ model: String, _ input: Int64, _ output: Int64, _ cached: Int64
-    ) -> ModelPricingRule {
-        let standard = rate(input, output, cached)
-        let discounted = standard.scaled(by: 1, over: 2)
-        return rule(model, input, output, cached, tiers: [
-            "batch": discounted, "flex": discounted, "priority": standard.scaled(by: 9, over: 5)
-        ])
+    private static func openAITiers(
+        fast: TokenPriceRate? = nil, discounted: TokenPriceRate? = nil, batch: TokenPriceRate? = nil
+    ) -> [String: TokenPriceRate] {
+        ["fast": fast, "priority": fast, "batch": batch ?? discounted, "flex": discounted].compactMapValues { $0 }
+    }
+
+    private static func solRule(from: Date? = nil, until: Date? = nil, promotional: Bool = false) -> ModelPricingRule {
+        let short = promotional ? rate(4_000_000, 20_000_000, 400_000, 5_000_000)
+                                : rate(5_000_000, 30_000_000, 500_000, 6_250_000)
+        let long = promotional ? rate(8_000_000, 30_000_000, 800_000, 10_000_000)
+                               : rate(10_000_000, 45_000_000, 1_000_000, 12_500_000)
+        return contextPricedRule(
+            "gpt-5.6-sol", standardShort: short, standardLong: long,
+            flexShort: short.scaled(by: 1, over: 2), flexLong: long.scaled(by: 1, over: 2),
+            fastShort: short.scaled(by: 2), fastLong: long.scaled(by: 2),
+            effectiveFrom: from, effectiveUntil: until
+        )
     }
 
     private static func contextPricedRule(
@@ -445,7 +469,7 @@ extension PricingCatalog {
         )
     }
 
-    private static func rate(
+    static func rate(
         _ input: Int64,
         _ output: Int64,
         _ cachedInput: Int64?,
@@ -460,7 +484,80 @@ extension PricingCatalog {
     }
 }
 
-private extension TokenPriceRate {
+private extension PricingCatalog {
+    // 仅计文本。重定向只改变生效后的计价规则，不改变原始模型名。
+    static func geminiRules() -> [ModelPricingRule] {
+        let october = Date(timeIntervalSince1970: 1_791_417_600) // 2026-10-08
+        let december = Date(timeIntervalSince1970: 1_796_083_200) // 2026-12-01
+        let flashChange = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01
+        let writeChange = Date(timeIntervalSince1970: 1_799_712_000) // 2027-01-12
+        let liteTiers = ["batch": rate(150_000, 1_250_000, 15_000),
+                         "flex": rate(150_000, 1_250_000, 20_000),
+                         "priority": rate(540_000, 4_500_000, 50_000)]
+        var rules = [
+            rule("gemini-3-5-flash", 1_500_000, 9_000_000, 150_000, effectiveUntil: october),
+            rule("gemini-3-5-flash-lite", 300_000, 2_500_000, 30_000, tiers: liteTiers),
+            rule("gemini-3-1-pro-preview", 2_000_000, 12_000_000, 200_000,
+                 tiers: geminiTiers(rate(2_000_000, 12_000_000, 200_000), keepCacheRate: true),
+                 longContextRate: rate(4_000_000, 18_000_000, 400_000),
+                 longContextTierRates: geminiTiers(rate(4_000_000, 18_000_000, 400_000), keepCacheRate: true)),
+            rule("gemini-3-1-flash-lite", 250_000, 1_500_000, 25_000,
+                 tiers: geminiTiers(rate(250_000, 1_500_000, 25_000))),
+            rule("gemini-3-flash-preview", 500_000, 3_000_000, 50_000,
+                 tiers: geminiTiers(rate(500_000, 3_000_000, 50_000), keepCacheRate: true)),
+            rule("gemini-2-5-pro", 1_250_000, 10_000_000, 125_000,
+                 longContextRate: rate(2_500_000, 15_000_000, 250_000), effectiveUntil: december),
+            rule("gemini-2-5-flash", 300_000, 2_500_000, 30_000, effectiveUntil: december),
+            rule("gemini-2-5-flash", 300_000, 2_500_000, 30_000, tiers: liteTiers, effectiveFrom: december),
+            rule("gemini-2-5-flash-lite", 100_000, 400_000, 10_000,
+                 tiers: geminiTiers(rate(100_000, 400_000, 10_000), keepCacheRate: true)),
+            rule("gemini-2-0-flash", 100_000, 400_000, 25_000),
+            rule("gemini-2-0-flash-lite", 75_000, 300_000, nil)
+        ]
+        let flashModels: [(String, Date?)] = [
+            ("gemini-3-8-flash", nil), ("gemini-3-6-flash", nil),
+            ("gemini-3-7-flash", nil), ("gemini-3-5-flash", october), ("gemini-2-5-pro", december)
+        ]
+        for (model, start) in flashModels {
+            rules.append(rule(model, 750_000, 3_750_000, 75_000,
+                              tiers: geminiTiers(rate(750_000, 3_750_000, 75_000)),
+                              effectiveFrom: start, effectiveUntil: flashChange))
+            rules.append(rule(model, 1_500_000, 7_500_000, 150_000,
+                              tiers: geminiTiers(rate(1_500_000, 7_500_000, 150_000)), effectiveFrom: flashChange))
+        }
+
+        let models: [(String, Int64, Int64, Int64, Bool)] = [
+            ("gemini-4-carbon", 4_000_000, 20_000_000, 200_000, true),
+            ("gemini-4-argon", 4_000_000, 20_000_000, 200_000, true),
+            ("gemini-4-neon", 3_000_000, 15_000_000, 150_000, false),
+            ("gemini-4-hydrogen", 1_500_000, 7_500_000, 75_000, false)
+        ]
+        for (model, input, output, cached, promotion) in models {
+            if promotion {
+                rules.append(rule(model, 2_000_000, 10_000_000, 100_000,
+                                  tiers: geminiTiers(rate(2_000_000, 10_000_000, 100_000)), effectiveUntil: december))
+            }
+            rules.append(rule(model, input, output, cached, tiers: geminiTiers(rate(input, output, cached)),
+                              effectiveFrom: promotion ? december : nil, effectiveUntil: writeChange))
+            let write = input * 5 / 4
+            rules.append(rule(model, input, output, cached, cacheWriteInput: write,
+                              tiers: geminiTiers(rate(input, output, cached, write)), effectiveFrom: writeChange))
+        }
+        return rules
+    }
+
+    static func geminiTiers(_ base: TokenPriceRate, keepCacheRate: Bool = false) -> [String: TokenPriceRate] {
+        let half = base.scaled(by: 1, over: 2)
+        let cached = keepCacheRate ? base.cachedInputMicrosPerMillion : half.cachedInputMicrosPerMillion
+        // Gemini 4 的新写入费不适用于 Batch。
+        return ["batch": rate(half.inputMicrosPerMillion, half.outputMicrosPerMillion, cached),
+                "flex": rate(half.inputMicrosPerMillion, half.outputMicrosPerMillion, cached,
+                             half.cacheWriteInputMicrosPerMillion),
+                "priority": base.scaled(by: 9, over: 5)]
+    }
+}
+
+extension TokenPriceRate {
     func scaled(by numerator: Int64, over denominator: Int64 = 1) -> TokenPriceRate {
         func scale(_ value: Int64) -> Int64 { value * numerator / denominator }
         return TokenPriceRate(

@@ -7,6 +7,7 @@ struct TokenUsageSnapshot: Equatable, Sendable {
     let inputTokens: Int64
     let cachedInputTokens: Int64
     let cacheWriteTokens: Int64
+    let longCacheWriteTokens: Int64
     let outputTokens: Int64
     let reasoningTokens: Int64
     let totalTokens: Int64
@@ -26,7 +27,8 @@ struct TokenUsageSnapshot: Equatable, Sendable {
         totalTokens: Int64,
         recordedAt: Date,
         accuracy: UsageAccuracy,
-        pricingContext: PricingContext = .short
+        pricingContext: PricingContext = .short,
+        longCacheWriteTokens: Int64 = 0
     ) {
         self.source = source
         self.model = model
@@ -34,6 +36,7 @@ struct TokenUsageSnapshot: Equatable, Sendable {
         self.inputTokens = inputTokens
         self.cachedInputTokens = cachedInputTokens
         self.cacheWriteTokens = cacheWriteTokens
+        self.longCacheWriteTokens = max(0, min(longCacheWriteTokens, cacheWriteTokens))
         self.outputTokens = outputTokens
         self.reasoningTokens = reasoningTokens
         self.totalTokens = totalTokens

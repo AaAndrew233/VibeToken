@@ -143,13 +143,14 @@ Connect your own Sub2API service with an administrator account under **Relay Cap
 <details>
 <summary><strong>Models, context thresholds and limits of the estimate</strong></summary>
 
-The [bundled catalog](Sources/VibeToken/Domain/PricingCatalog.swift) includes text rates for GPT-6.3 Astra, Claude Opus / Sonnet / Haiku 5.5, Fable / Mythos 5.1 and 5.2, and Gemini 4 Carbon, Argon, Neon and Hydrogen.
+As of December 15, 2026, the [main catalog](Sources/VibeToken/Domain/PricingCatalog.swift) includes text rates for GPT-6.3 Astra, Claude 5.5, Fable / Mythos, Gemini 4 and earlier models. The [extended catalog](Sources/VibeToken/Domain/AdditionalTextPricing.swift) covers selected Grok, DeepSeek, MiniMax, Kimi, MiMo, Qwen, GLM, Mistral, Amazon Ergo and Meta Muse models. The main catalog lists the pricing sources for each provider.
 
-- The overview and trends apply thresholds to each prompt, including cache reads and writes, before summing costs. Long-context rates start above 100,000 tokens for Haiku 5.5 and above 272,000 for GPT-6 and GPT-5.6.
-- Only known model and tier combinations are priced. GPT-6.3 Astra supports Standard, Fast (including `-priority`) and Batch in the catalog. Flex and Ultrafast stay unpriced. Gemini 4 has separate Priority rates. A standalone Codex `service_tier` field does not automatically change the model suffix.
-- Historical estimates use the installed catalog. Time-limited rates use the latest event in an aggregated snapshot. OpenAI cache writes use 30-minute rates and the new Claude entries use 5-minute rates, which can understate longer writes. Estimates exclude storage duration, regional surcharges, free tiers, discounts, taxes and tool calls.
+- **Rate changes.** Overview and trends apply documented price changes, promotions and redirects by request time, keeping the original model name. Date-only changes use midnight UTC. DeepSeek time-of-day rates start at 16:00 UTC on August 16, 2026. The holiday calendar runs through 2027. Potential peak hours outside that calendar stay unpriced.
+- **Context length.** Thresholds apply to each prompt, including cache reads and writes. Long rates start above 100,000 tokens for Haiku 5.5, at 200,000 for Grok 4 models, above 200,000 for Gemini 3.1 Pro Preview, above 272,000 for GPT-6 models and above 512,000 for MiniMax M3.
+- **Cache writes.** Each token counts once. When the logs report durations, Codex distinguishes 30-minute and 12-hour writes, and Claude Code distinguishes 5-minute and 1-hour writes. Older records or logs without durations use the shorter rate. Refresh cannot recover missing details.
+- **Service tiers.** For example, GPT-6.3 Astra supports Standard, Fast (including `-priority`) and Batch. Flex and Ultrafast stay unpriced. A standalone Codex `service_tier` field does not automatically change the model suffix.
 
-Pricing references: [OpenAI](https://developers.openai.com/api/docs/pricing/) · [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) · [Google Gemini](https://ai.google.dev/gemini-api/docs/pricing)
+Scheduled changes take effect automatically. VibeToken does not fetch prices online, so new models still require a catalog update. Where price history is incomplete, estimates use the available rates. They exclude cache storage duration, regional surcharges, free allowances, negotiated discounts, taxes and tool calls. Check your relay provider’s bill for actual charges.
 
 </details>
 

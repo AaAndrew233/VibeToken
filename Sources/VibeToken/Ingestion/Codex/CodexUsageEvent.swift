@@ -7,6 +7,19 @@ struct TokenUsageCounters: Equatable, Sendable {
     let outputTokens: Int64
     let reasoningTokens: Int64
     let totalTokens: Int64
+    // cacheWriteTokens 的子集，不计入 Token 总数第二次。
+    let longCacheWriteTokens: Int64
+
+    init(inputTokens: Int64, cachedInputTokens: Int64, cacheWriteTokens: Int64,
+         outputTokens: Int64, reasoningTokens: Int64, totalTokens: Int64, longCacheWriteTokens: Int64 = 0) {
+        self.inputTokens = inputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.outputTokens = outputTokens
+        self.reasoningTokens = reasoningTokens
+        self.totalTokens = totalTokens
+        self.longCacheWriteTokens = max(0, min(longCacheWriteTokens, cacheWriteTokens))
+    }
 
     static let zero = TokenUsageCounters(
         inputTokens: 0,
@@ -34,7 +47,8 @@ struct TokenUsageCounters: Equatable, Sendable {
             cacheWriteTokens: Self.monotonicDelta(cacheWriteTokens, previous.cacheWriteTokens),
             outputTokens: Self.monotonicDelta(outputTokens, previous.outputTokens),
             reasoningTokens: Self.monotonicDelta(reasoningTokens, previous.reasoningTokens),
-            totalTokens: Self.monotonicDelta(totalTokens, previous.totalTokens)
+            totalTokens: Self.monotonicDelta(totalTokens, previous.totalTokens),
+            longCacheWriteTokens: Self.monotonicDelta(longCacheWriteTokens, previous.longCacheWriteTokens)
         )
     }
 

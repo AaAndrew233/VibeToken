@@ -1,0 +1,106 @@
+import Foundation
+
+enum DeepSeekPricing {
+    private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }()
+
+    // 国务院办公厅公布的放假日期（MMdd），从分时计价启用日开始。
+    private static let holidays: [Int: [ClosedRange<Int>]] = [
+        2026: [925...927, 1001...1007],
+        2027: [101...103, 205...213, 403...405, 501...505, 609...609, 915...915, 1001...1007]
+    ]
+
+    static func multiplier(at date: Date) -> Int64? {
+        let parts = utc.dateComponents([.year, .month, .day, .weekday, .hour], from: date)
+        guard let hour = parts.hour, let weekday = parts.weekday,
+              let month = parts.month, let day = parts.day, let year = parts.year else { return nil }
+        guard (2...6).contains(weekday), (1..<4).contains(hour) || (6..<10).contains(hour) else { return 1 }
+        // 未收录的年份不能确定工作日是否为节假日，避免把未知价格算成峰值。
+        guard let dates = holidays[year] else { return nil }
+        return dates.contains { $0.contains(month * 100 + day) } ? 1 : 2
+    }
+}
+
+extension PricingCatalog {
+    // 与主表统一：每百万文本 Token 的微美元，顺序为输入、输出、缓存命中、缓存写入。
+    static func additionalTextRules() -> [ModelPricingRule] {
+        let deepSeekStart = Date(timeIntervalSince1970: 1_786_896_000) // 2026-08-16 16:00 UTC
+        return [
+            grokRule("grok-4.7", rate(2_000_000, 6_000_000, 500_000)),
+            grokRule("grok-4.6", rate(2_000_000, 6_000_000, 500_000)),
+            grokRule("grok-4.5", rate(2_000_000, 6_000_000, 300_000)),
+            grokRule("grok-4.3", rate(1_250_000, 2_500_000, 200_000)),
+            grokRule("grok-4.20-multi-agent-0309", rate(1_250_000, 2_500_000, 200_000)),
+            grokRule("grok-4.20-0309-reasoning", rate(1_250_000, 2_500_000, 200_000)),
+            grokRule("grok-4.20-0309-non-reasoning", rate(1_250_000, 2_500_000, 200_000)),
+            rule("deepseek-flash", 150_000, 600_000, 3_000, effectiveFrom: deepSeekStart),
+            rule("deepseek-v4-pro", 660_000, 1_980_000, 22_000, effectiveFrom: deepSeekStart),
+            rule("minimax-m4", 800_000, 3_100_000, 50_000),
+            rule("minimax-m4-highspeed", 1_600_000, 6_200_000, 100_000),
+            rule("minimax-m3.1-flash", 150_000, 600_000, 15_000),
+            rule("minimax-m3", 300_000, 1_200_000, 60_000,
+                 tiers: ["priority": rate(450_000, 1_800_000, 90_000)],
+                 longContextRate: rate(600_000, 2_400_000, 120_000),
+                 longContextTierRates: ["priority": rate(900_000, 3_600_000, 180_000)]),
+            rule("kimi-k3.1-pro", 2_000_000, 10_000_000, 200_000, cacheWriteInput: 2_000_000,
+                 tiers: ["batch": rate(1_200_000, 6_000_000, 120_000, 1_200_000)]),
+            rule("kimi-k3.1-pro-highspeed", 4_000_000, 20_000_000, 200_000, cacheWriteInput: 4_000_000),
+            rule("kimi-k3", 3_000_000, 15_000_000, 300_000, cacheWriteInput: 3_000_000,
+                 tiers: ["batch": rate(1_800_000, 9_000_000, 180_000, 1_800_000)]),
+            // MiMo 海外美元价，缓存写入限时免费。Qwen 使用国际版（新加坡）。
+            rule("mimo-v2.6-pro", 435_000, 870_000, 3_600, cacheWriteInput: 0,
+                 tiers: ["batch": rate(217_500, 435_000, 1_800, 0)]),
+            rule("mimo-v2.6-flash", 140_000, 280_000, 2_800, cacheWriteInput: 0,
+                 tiers: ["batch": rate(70_000, 140_000, 1_400, 0)]),
+            rule("mimo-v2.6-pro-ultraspeed", 4_350_000, 8_700_000, 36_000, cacheWriteInput: 0),
+            rule("qwen4-max", 1_500_000, 4_500_000, 75_000, cacheWriteInput: 1_875_000),
+            rule("glm-5.4", 1_400_000, 4_400_000, 260_000),
+            rule("glm-5.3", 1_400_000, 4_400_000, 260_000),
+            rule("glm-5.2", 1_400_000, 4_400_000, 260_000),
+            rule("glm-5.1", 1_400_000, 4_400_000, 260_000),
+            rule("glm-5.3-flash", 150_000, 500_000, 30_000),
+            rule("glm-5.3-flashx", 370_000, 1_250_000, 75_000),
+            rule("glm-5.3-flashx-legal", 370_000, 1_250_000, 75_000),
+            rule("glm-5", 1_000_000, 3_200_000, 200_000),
+            rule("glm-4.7", 600_000, 2_200_000, 110_000),
+            rule("glm-4.7-flashx", 70_000, 400_000, 10_000),
+            rule("glm-4.6", 600_000, 2_200_000, 110_000),
+            rule("glm-4.5", 600_000, 2_200_000, 110_000),
+            rule("glm-4.5-x", 2_200_000, 8_900_000, 450_000),
+            rule("glm-4.5-air", 200_000, 1_100_000, 30_000),
+            rule("glm-4.5-airx", 1_100_000, 4_500_000, 220_000),
+            rule("glm-4.7-flash", 0, 0, 0),
+            rule("glm-4.5-flash", 0, 0, 0),
+            rule("mistral-large-4", 700_000, 2_100_000, 70_000),
+            rule("mistral-small-4", 150_000, 600_000, nil),
+            ergoRule("global.amazon.ergo-1.0", rate(1_000_000, 3_000_000, 30_000, 1_250_000)),
+            ergoRule("us.amazon.ergo-1.0", rate(1_100_000, 3_300_000, 33_000, 1_375_000)),
+            rule("muse-spark-1.3", 1_250_000, 4_250_000, 150_000),
+            rule("muse-spark-1.2", 1_250_000, 4_250_000, 150_000),
+            rule("muse-spark-1.1", 1_250_000, 4_250_000, 150_000),
+            rule("muse-spark-1.3-contributor", 100_000, 200_000, 2_000),
+            rule("muse-spark-1.2-contributor", 100_000, 200_000, 2_000),
+            rule("muse-wonder-1.0", 4_000_000, 20_000_000, 200_000),
+            rule("muse-ember-1.1", 70_000, 350_000, 2_000)
+        ]
+    }
+
+    private static func grokRule(_ model: String, _ base: TokenPriceRate) -> ModelPricingRule {
+        func tiers(_ price: TokenPriceRate) -> [String: TokenPriceRate] {
+            ["batch": price.scaled(by: 4, over: 5), "priority": price.scaled(by: 2)]
+        }
+        let long = base.scaled(by: 2)
+        return ModelPricingRule(canonicalModel: model, standardRate: base, longContextRate: long,
+                                tierRates: tiers(base), longContextTierRates: tiers(long),
+                                effectiveFrom: nil, effectiveUntil: nil)
+    }
+
+    private static func ergoRule(_ model: String, _ base: TokenPriceRate) -> ModelPricingRule {
+        ModelPricingRule(canonicalModel: model, standardRate: base, longContextRate: nil,
+                         tierRates: ["batch": base, "flex": base], longContextTierRates: [:],
+                         effectiveFrom: nil, effectiveUntil: nil)
+    }
+}
