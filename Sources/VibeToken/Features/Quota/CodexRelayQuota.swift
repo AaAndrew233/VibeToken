@@ -12,11 +12,11 @@ struct CodexRelayQuotaCard: View {
                              let counts = "\($0.effectiveCapacity.availableAccounts) / \($0.displayedAvailableAccountTotal)"
                              return language.quotaText("可用 / 可调度 \(counts)", "Available / eligible \(counts)")
                          }, language: language, compact: compact, openRelay: openRelay) {
-            if let pool = relay.snapshot, let balance = pool.displayedRemainingFraction {
+            if let pool = relay.snapshot, pool.totalCapacityAccounts > 0 {
                 RelayBalanceSummary(
-                    title: pool.hasEstimatedWeights ? language.quotaText("有效剩余（估算）", "Effective remaining (est.)")
-                        : language.quotaText("有效剩余", "Effective remaining"),
-                    effective: balance * 100, short: pool.fiveHour.remainingFraction.map { $0 * 100 },
+                    title: balanceTitle(pool),
+                    effective: pool.displayedRemainingFraction.map { $0 * 100 },
+                    short: pool.fiveHour.remainingFraction.map { $0 * 100 },
                     week: pool.sevenDay.remainingFraction.map { $0 * 100 }, language: language)
             }
             if let date = relay.snapshot?.effectiveCapacity.nextRecoveryAt {
@@ -26,8 +26,17 @@ struct CodexRelayQuotaCard: View {
             }
             if let message = relay.statusText(language) {
                 Text(message).font(.callout).foregroundStyle(QuotaInk.muted)
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func balanceTitle(_ pool: Sub2APIPoolSnapshot) -> String {
+        if pool.pendingCapacityAccounts > 0, pool.displayedRemainingFraction != nil {
+            return language.quotaText("有效剩余（部分估算）", "Effective remaining (partial est.)")
+        }
+        return pool.hasEstimatedWeights ? language.quotaText("有效剩余（估算）", "Effective remaining (est.)")
+            : language.quotaText("有效剩余", "Effective remaining")
     }
 }
 

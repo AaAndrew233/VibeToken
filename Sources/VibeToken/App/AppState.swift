@@ -21,7 +21,11 @@ final class AppState {
     @ObservationIgnored private var manualQuotaRefreshPending = false
     private(set) var sub2APIPoolSnapshot: Sub2APIPoolSnapshot?
     private(set) var sub2APIAccountCapacityOptions: [Sub2APIAccountCapacityOption] = []
-    private(set) var sub2APIConnection: Sub2APIConnection?
+    private(set) var sub2APIConnection: Sub2APIConnection? {
+        didSet {
+            if oldValue != sub2APIConnection { clearSub2APIReadings() }
+        }
+    }
     private(set) var sub2APIStatus = Sub2APIStatus.disconnected
     private(set) var antigravityRelayQuota = AntigravityRelayQuota.accounts([])
     var prefersAntigravityRelay: Bool {
@@ -31,7 +35,9 @@ final class AppState {
     @ObservationIgnored private var antigravityRelayTask: Task<Void, Never>?
     private(set) var lastAntigravityRelayRead: Date?
     @ObservationIgnored private var pendingAntigravityRelayForce = false
-    var codexRelayQuota: CodexRelayQuota { .init(status: sub2APIStatus, snapshot: sub2APIPoolSnapshot) }
+    var codexRelayQuota: CodexRelayQuota {
+        .init(status: sub2APIStatus, snapshot: sub2APIPoolSnapshot, lastSuccessfulRefreshAt: sub2APILastSuccessfulRefreshAt)
+    }
     var agentQuotaCount: Int { agentQuotas.count + 1 + (antigravityRelayQuota.accounts.isEmpty ? 0 : 1) }
     private(set) var sub2APILastError: Sub2APIError?
     private(set) var sub2APILastSuccessfulRefreshAt: Date?
@@ -471,11 +477,6 @@ final class AppState {
         do {
             try await sub2APIPoolMonitor.disconnect()
             sub2APIConnection = nil
-            sub2APIPoolSnapshot = nil
-            sub2APIAccountCapacityOptions = []
-            sub2APILastError = nil
-            sub2APILastSuccessfulRefreshAt = nil
-            sub2APIPendingRecoveryRefreshAt = nil
             pendingSub2APIMaskedEmail = nil
             sub2APIStatus = .disconnected
         } catch let error as Sub2APIError {
@@ -491,6 +492,8 @@ final class AppState {
     func prepareSub2APICapacityConfiguration() async {
         if isSub2APIVisualFixture { return }
         guard sub2APIConnection != nil, !sub2APIStatus.isBusy else { return }
+        // 刷新失败后沿用卡片对应的明细，不能用探测前的配置预览替换它。
+        if case .failed = sub2APIStatus, sub2APIPoolSnapshot != nil { return }
         if sub2APIAccountCapacityOptions.isEmpty && sub2APIPoolSnapshot == nil {
             _ = await refreshSub2APIPool(force: true)
         }
@@ -511,10 +514,9 @@ final class AppState {
                     accountID: $0, tier: tiersByAccountID[$0], proPlan: proPlansByAccountID[$0]
                 )
             }
-            if let snapshot = try await sub2APIPoolMonitor.saveCapacitySelections(selections) {
-                sub2APIPoolSnapshot = snapshot
-                sub2APIPendingRecoveryRefreshAt = snapshot.effectiveCapacity.nextRecoveryAt
-            }
+            _ = try await sub2APIPoolMonitor.saveCapacitySelections(selections)
+            // 权重或窗口范围变更后，旧估算不能沿用。
+            clearSub2APIReadings()
             sub2APIAccountCapacityOptions = try await sub2APIPoolMonitor.capacityOptions()
             sub2APIStatus = .connected
             // 修改窗口适用范围后重新验真，不将配置保存等同于额度刷新成功。
@@ -781,6 +783,11 @@ final class AppState {
         } catch is CancellationError {
             return .cancelled
         } catch let error as Sub2APIError {
+            if case .usageRefreshIncomplete = error,
+               let partial = await sub2APIPoolMonitor.partialSnapshot,
+               let options = try? await sub2APIPoolMonitor.capacityOptions() {
+                return .partial(partial, options, error)
+            }
             return .failed(error)
         } catch {
             return .failed(.serverUnavailable)
@@ -820,6 +827,14 @@ final class AppState {
         }
     }
 
+    private func clearSub2APIReadings() {
+        sub2APIPoolSnapshot = nil
+        sub2APIAccountCapacityOptions = []
+        sub2APILastSuccessfulRefreshAt = nil
+        sub2APIPendingRecoveryRefreshAt = nil
+        sub2APILastError = nil
+    }
+
     private func applySub2APIRefreshOutcome(_ outcome: Sub2APIRefreshOutcome) {
         switch outcome {
         case .connected(let snapshot, let options, let lastSuccessfulRefreshAt):
@@ -830,12 +845,16 @@ final class AppState {
             sub2APILastError = nil
             sub2APIStatus = .connected
         case .disconnected:
-            sub2APIPoolSnapshot = nil
-            sub2APIPendingRecoveryRefreshAt = nil
+            clearSub2APIReadings()
             sub2APIStatus = .disconnected
+        case .partial(let snapshot, let options, let error):
+            sub2APIPoolSnapshot = snapshot
+            sub2APIAccountCapacityOptions = options
+            sub2APIPendingRecoveryRefreshAt = snapshot.effectiveCapacity.nextRecoveryAt
+            sub2APILastError = error
+            sub2APIStatus = .failed(error)
         case .failed(let error):
-            sub2APIPoolSnapshot = nil
-            sub2APIAccountCapacityOptions = []
+            // 同一连接刷新失败时保留上次读数、明细与时间，不把失败记作新快照。
             sub2APILastError = error
             sub2APIStatus = .failed(error)
         case .cancelled:
@@ -964,6 +983,7 @@ private enum Sub2APIRefreshOutcome {
         Date?
     )
     case disconnected
+    case partial(Sub2APIPoolSnapshot, [Sub2APIAccountCapacityOption], Sub2APIError)
     case failed(Sub2APIError)
     case cancelled
 
@@ -971,7 +991,7 @@ private enum Sub2APIRefreshOutcome {
         switch self {
         case .connected, .disconnected:
             true
-        case .failed, .cancelled:
+        case .partial, .failed, .cancelled:
             false
         }
     }

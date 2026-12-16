@@ -79,7 +79,7 @@ struct Sub2APIAccountPayload: Decodable, Sendable {
     let schedulable: Bool
     let parentAccountID: Int64?
     let credentials: Credentials?
-    let extra: Extra?
+    private(set) var extra: Extra?
     let rateLimitResetAt: String?
     let overloadUntil: String?
     let tempUnschedulableUntil: String?
@@ -191,6 +191,12 @@ struct Sub2APIAccountPayload: Decodable, Sendable {
         rateLimitResetAt = container.flexibleString(forKey: .rateLimitResetAt)
         overloadUntil = container.flexibleString(forKey: .overloadUntil)
         tempUnschedulableUntil = container.flexibleString(forKey: .tempUnschedulableUntil)
+    }
+
+    func withoutUsage() -> Self {
+        var account = self
+        account.extra = nil
+        return account
     }
 
     func snapshot(

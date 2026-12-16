@@ -49,21 +49,96 @@ private struct SampleQuotaUsage: DashboardUsageReading {
 
 @MainActor
 final class QuotaDashboardRenderTests: XCTestCase {
-    func testRelayOnlyAntigravityReachesDashboardAndAccountSheetWithoutLocalAccount() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
+    private func makeRelayState(root: URL, loader: any Sub2APIHTTPDataLoading) throws -> AppState {
         let store = FileSub2APISessionStore(supportDirectory: root)
         let connection = FileSub2APIConnectionStore(supportDirectory: root)
         try store.save(.init(accessToken: "fixture", refreshToken: nil, expiresAt: nil))
         try connection.save(.init(baseURL: URL(fileURLWithPath: "/fixture"), email: "fixture"))
-        let loader = RelayOnlyFixtureLoader()
         let monitor = Sub2APIPoolMonitor(
             client: Sub2APIClient(loader: loader, sessionStore: store, requestTimeout: 1), sessionStore: store,
             connectionStore: connection, capacityConfigurationStore: FileSub2APICapacityConfigurationStore(supportDirectory: root),
-            pageSize: 20, maximumPages: 1, staleAfter: 3600, minimumRefreshInterval: 30, usageRefreshInterval: 60)
-        let state = AppState(ingestionCoordinator: SampleQuotaUsage(), sub2APIPoolMonitor: monitor,
+            pageSize: 20, maximumPages: 1, staleAfter: 3600, minimumRefreshInterval: 30, usageRefreshInterval: 60,
+            usageReadbackAttempts: 1)
+        return AppState(ingestionCoordinator: SampleQuotaUsage(), sub2APIPoolMonitor: monitor,
                              refreshInterval: .seconds(60), sub2APIRefreshInterval: .seconds(60), fileEventDebounceMilliseconds: 100,
                              costEstimator: CostEstimator(catalog: .officialAPI))
+    }
+
+    func testCodexTimeoutKeepsPreviousQuotaAndTimeUntilVerifiedOrDisconnected() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = CodexFixtureLoader()
+        let state = try makeRelayState(root: root, loader: loader)
+        defer { state.stopMonitoring() }
+        _ = await state.refresh(forceRemote: true)
+        let previous = try XCTUnwrap(state.sub2APIPoolSnapshot)
+        let previousAccounts = state.sub2APIAccountCapacityOptions
+        let verifiedAt = try XCTUnwrap(state.sub2APILastSuccessfulRefreshAt)
+        XCTAssertEqual(previous.displayedRemainingFraction, 0.5)
+        for failure in [CodexFixtureLoader.Failure.listTimeout, .probeTimeout] {
+            await loader.setFailure(failure)
+            for force in [true, false] {
+                let refreshed = await state.refresh(forceRemote: force)
+                XCTAssertFalse(refreshed)
+                XCTAssertEqual(state.sub2APIStatus, .failed(.requestTimedOut))
+                XCTAssertEqual(state.codexRelayQuota.snapshot, previous)
+                XCTAssertEqual(state.sub2APIAccountCapacityOptions.count, 2)
+                XCTAssertEqual(state.sub2APILastSuccessfulRefreshAt, verifiedAt)
+            }
+            await state.prepareSub2APICapacityConfiguration()
+            XCTAssertEqual(state.sub2APIAccountCapacityOptions.map(\.quotaStatus), previousAccounts.map(\.quotaStatus))
+        }
+        await loader.setFailure(nil)
+        let retried = await state.refresh(forceRemote: true)
+        XCTAssertTrue(retried)
+        XCTAssertNil(state.sub2APILastError)
+        XCTAssertEqual(state.sub2APIPoolSnapshot?.displayedRemainingFraction, 0.25)
+        await state.disconnectSub2API()
+        XCTAssertNil(state.codexRelayQuota.snapshot)
+        XCTAssertNil(state.sub2APILastSuccessfulRefreshAt)
+        XCTAssertTrue(state.sub2APIAccountCapacityOptions.isEmpty)
+    }
+
+    func testCodexFirstPartialRefreshOnlyShowsConfirmedReadings() async throws {
+        for failure in [CodexFixtureLoader.Failure.batch, .oldTimestamp, .missingShortWindow] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let loader = CodexFixtureLoader(failure: failure)
+            let state = try makeRelayState(root: root, loader: loader)
+            defer { state.stopMonitoring() }
+            let refreshed = await state.refresh(forceRemote: true)
+            XCTAssertFalse(refreshed)
+            XCTAssertNil(state.sub2APILastSuccessfulRefreshAt)
+            XCTAssertEqual(state.sub2APILastError, .usageRefreshIncomplete(refreshed: 1, total: 2))
+            let pool = try XCTUnwrap(state.codexRelayQuota.snapshot)
+            XCTAssertEqual(pool.pendingCapacityAccounts, 1)
+            XCTAssertEqual(pool.effectiveCapacity.availableAccounts, 2)
+            XCTAssertEqual(pool.displayedRemainingFraction, 0.5)
+            XCTAssertEqual(pool.fiveHour.remainingFraction, 0.8)
+            XCTAssertEqual(pool.sevenDay.remainingFraction, failure == .missingShortWindow ? 0.75 : 0.5)
+            XCTAssertEqual(state.sub2APIAccountCapacityOptions.count, 2)
+            let second = try XCTUnwrap(state.sub2APIAccountCapacityOptions.first { $0.id == 2 })
+            XCTAssertEqual(second.partialWindow?.remainingPercent, failure == .missingShortWindow ? 100 : nil)
+            XCTAssertEqual(second.partialWindow?.weekly, failure == .missingShortWindow ? true : nil)
+            let status = try XCTUnwrap(state.codexRelayQuota.statusText(.simplifiedChinese))
+            XCTAssertTrue(status.contains("部分账号待更新"))
+            XCTAssertTrue(status.contains("部分更新"))
+            XCTAssertFalse(status.contains("上次读数"))
+            if failure == .batch {
+                let output = ProcessInfo.processInfo.environment["VIBETOKEN_QUOTA_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+                try capture(MenuBarView(state: state, onOpenDashboard: { _ in }, onOpenSettings: {}, onQuit: {}),
+                            width: 500, height: 720, scheme: .light, output: output?.appendingPathComponent("codex-partial.png"))
+                try capture(QuotaDashboardView(state: state, page: .relay(.codex)), width: 960, height: 640, scheme: .dark,
+                            output: output?.appendingPathComponent("codex-partial-dashboard.png"))
+            }
+        }
+    }
+
+    func testRelayOnlyAntigravityReachesDashboardAndAccountSheetWithoutLocalAccount() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = RelayOnlyFixtureLoader()
+        let state = try makeRelayState(root: root, loader: loader)
         defer { state.stopMonitoring() }
         _ = await state.refresh(forceRemote: true)
         for _ in 0..<100 where state.antigravityRelayQuota.accounts.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
@@ -175,6 +250,50 @@ final class QuotaDashboardRenderTests: XCTestCase {
         XCTAssertGreaterThan(data.count, 10000)
         if let output { try data.write(to: output) }
         window.orderOut(nil)
+    }
+}
+
+private actor CodexFixtureLoader: Sub2APIHTTPDataLoading {
+    enum Failure { case batch, oldTimestamp, missingShortWindow, listTimeout, probeTimeout }
+    private var failure: Failure?
+    private var probes = 0
+
+    init(failure: Failure? = nil) { self.failure = failure }
+
+    func setFailure(_ value: Failure?) { failure = value }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = try XCTUnwrap(request.url)
+        let data: [String: Any]
+        if url.path.hasSuffix("/usage/batch") {
+            if failure == .probeTimeout { throw URLError(.timedOut) }
+            probes += 1
+            data = failure == .batch ? ["usage": ["1": [:]], "errors": ["2": [:]]] : ["usage": ["1": [:], "2": [:]]]
+        } else {
+            let ids = url.query?.contains("platform=antigravity") == true ? [] : [1, 2]
+            if !ids.isEmpty && failure == .listTimeout { throw URLError(.timedOut) }
+            let rows: [[String: Any]] = ids.map { id in
+                var extra: [String: Any] = [
+                    "codex_usage_updated_at": ISO8601DateFormatter().string(from: Date()),
+                    "codex_5h_used_percent": 20, "codex_7d_used_percent": probes > 1 ? 75 : 50
+                ]
+                if id == 2, let failure {
+                    extra["codex_7d_used_percent"] = 0
+                    switch failure {
+                    case .batch: extra["codex_5h_used_percent"] = 0
+                    case .oldTimestamp:
+                        extra["codex_usage_updated_at"] = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-600))
+                    case .missingShortWindow: extra["codex_5h_used_percent"] = nil
+                    case .listTimeout, .probeTimeout: extra["codex_5h_used_percent"] = 99
+                    }
+                }
+                return ["id": id, "platform": "openai", "status": "active", "schedulable": true,
+                        "credentials": ["plan_type": "plus"], "extra": extra]
+            }
+            data = ["items": rows, "page": 1, "page_size": 20, "pages": 1, "total": rows.count]
+        }
+        return (try JSONSerialization.data(withJSONObject: ["code": 0, "message": "ok", "data": data]),
+                HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }
 

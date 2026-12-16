@@ -34,9 +34,11 @@ struct RelayQuotaPage: View {
                         pool.plans.map { "\($0.plan) \($0.availableAccountCount)" }.joined(separator: " · "))
                     Divider()
                     summary(
-                        language.quotaText("有效剩余额度 · 估算", "Effective capacity · estimate"),
+                        pool.pendingCapacityAccounts > 0
+                            ? language.quotaText("有效剩余额度 · 部分估算", "Effective capacity · partial estimate")
+                            : language.quotaText("有效剩余额度 · 估算", "Effective capacity · estimate"),
                         pool.displayedRemainingFraction?.formatted(.percent.precision(.fractionLength(0...1))) ?? "—",
-                        state.text(pool.requiresCapacityConfiguration ? .unconfiguredCapacity : .windowBalances))
+                        pool.windowText ?? state.text(.noWindowData))
                     Divider()
                     summary(
                         state.text(.nextRecovery),
@@ -44,8 +46,8 @@ struct RelayQuotaPage: View {
                             from: pool.effectiveCapacity.nextRecoveryAt, language: language), recoveryOwner(pool))
                 }.padding(14).inkPanel().padding(.horizontal, 24)
                     .padding(.vertical, 12).fixedSize(horizontal: false, vertical: true)
-                if let error = state.sub2APILastError {
-                    Text(error.message(language: language)).font(.callout).foregroundStyle(.secondary).padding(
+                if let message = state.codexRelayQuota.statusText(language) {
+                    Text(message).font(.callout).foregroundStyle(.secondary).padding(
                         .horizontal, 24)
                 }
             } else {
@@ -137,8 +139,12 @@ struct RelayQuotaPage: View {
         case .current(let short, let week, let shortReset, let weekReset):
             meter(weekly ? week : short, weekly ? weekReset : shortReset, weekly)
         case .weekly(let week, let reset): if weekly { meter(week, reset, true) } else { Text("—") }
-        case .stale: Text(state.text(.staleData)).font(.caption)
-        case .unobserved: Text(state.text(.noWindowData)).font(.caption)
+        case .stale, .unobserved:
+            if let window = account.partialWindow, window.weekly == weekly {
+                meter(window.remainingPercent, window.resetAt, weekly)
+            } else {
+                Text(state.text(account.quotaPresentation == .stale ? .staleData : .noWindowData)).font(.caption)
+            }
         }
     }
 

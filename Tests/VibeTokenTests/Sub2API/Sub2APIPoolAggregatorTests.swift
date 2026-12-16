@@ -3,6 +3,29 @@ import XCTest
 @testable import VibeToken
 
 final class Sub2APIPoolAggregatorTests: XCTestCase {
+    func testStaleProDoesNotHideOtherAccountsDuringSync() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var accounts = (1...10).map { id in
+            var pro = account(id: Int64(id), capacityTier: .pro10, fiveHour: nil, sevenDay: 20,
+                              updatedAt: id == 10 ? now.addingTimeInterval(-901) : now)
+            pro.proPlan = .pro100
+            return pro
+        }
+        let reset = now.addingTimeInterval(600)
+        for id in [11, 12] {
+            accounts.append(account(id: Int64(id), plan: "Plus", fiveHour: 100, sevenDay: 40,
+                                    updatedAt: now, fiveHourResetAt: reset))
+        }
+        let pool = Sub2APIPoolAggregator.aggregate(accounts: accounts, fetchedAt: now, staleAfter: 900)
+        let card = CodexRelayQuota(status: .syncing, snapshot: pool)
+        XCTAssertEqual(pool.effectiveCapacity.availableAccounts, 10)
+        XCTAssertEqual(pool.displayedAvailableAccountTotal, 12)
+        XCTAssertEqual(pool.effectiveCapacity.nextRecoveryAt, reset)
+        // 9 个可核算的周额度 Pro 和 2 个受限 Plus。过期 Pro 不是已耗尽的账号。
+        XCTAssertEqual(try XCTUnwrap(card.snapshot?.displayedRemainingFraction), 72.0 / 92, accuracy: 0.000_001)
+        XCTAssertTrue(try XCTUnwrap(card.statusText(.simplifiedChinese)).contains("部分账号待更新"))
+    }
+
     func testCodexCardDistinguishesExhaustedUnknownAndDisconnectedRelay() {
         let now = Date()
         let reset = now.addingTimeInterval(3600)
@@ -25,6 +48,42 @@ final class Sub2APIPoolAggregatorTests: XCTestCase {
         XCTAssertNil(disconnected.snapshot)
         XCTAssertEqual(disconnected.statusText(.english), Localizer.text(.notConfigured, language: .english))
         XCTAssertNotNil(CodexRelayQuota(status: .failed(.requestTimedOut), snapshot: pool).statusText(.english))
+    }
+
+    func testEachWindowUsesOnlyItsOwnFreshReadings() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let weekOnly = account(id: 1, plan: "Plus", fiveHour: nil, sevenDay: 30, updatedAt: now)
+        let partial = Sub2APIPoolAggregator.aggregate(accounts: [weekOnly], fetchedAt: now, staleAfter: 900)
+        XCTAssertNil(partial.displayedRemainingFraction, "缺少必要窗口时不猜有效剩余")
+        XCTAssertNil(partial.fiveHour.remainingFraction)
+        XCTAssertEqual(partial.sevenDay.remainingFraction, 0.7)
+
+        let shortOnly = account(id: 2, plan: "Plus", fiveHour: 20, sevenDay: nil, updatedAt: now)
+        let expired = account(id: 3, plan: "Plus", fiveHour: 100, sevenDay: 50, updatedAt: now,
+                              fiveHourResetAt: now)
+        let old = account(id: 4, capacityTier: .pro20, fiveHour: 0, sevenDay: 0, updatedAt: now.addingTimeInterval(-901))
+        let pool = Sub2APIPoolAggregator.aggregate(
+            accounts: [weekOnly, shortOnly, expired, old], fetchedAt: now, staleAfter: 900)
+        XCTAssertNil(pool.displayedRemainingFraction, "不能把不同账号的窗口拼成完整余额")
+        XCTAssertEqual(pool.fiveHour.observedAccounts, 1)
+        XCTAssertEqual(pool.fiveHour.remainingFraction, 0.8)
+        XCTAssertEqual(pool.sevenDay.observedAccounts, 2)
+        XCTAssertEqual(try XCTUnwrap(pool.sevenDay.remainingFraction), 0.6, accuracy: 0.000_001)
+    }
+
+    func testCachedQuotaShowsReadingTimeWhileRefreshingOrAfterFailure() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let pool = Sub2APIPoolAggregator.aggregate(
+            accounts: [account(id: 1, fiveHour: 20, sevenDay: 30, updatedAt: now)],
+            fetchedAt: now, staleAfter: 900)
+        for status in [Sub2APIStatus.syncing, .failed(.requestTimedOut)] {
+            let card = CodexRelayQuota(status: status, snapshot: pool)
+            let text = try XCTUnwrap(card.statusText(.simplifiedChinese))
+            XCTAssertTrue(text.contains("上次读数"))
+            XCTAssertTrue(text.contains(Sub2APIQuotaResetFormatter.string(from: now, language: .simplifiedChinese)))
+            XCTAssertFalse(try XCTUnwrap(CodexRelayQuota(status: status, snapshot: nil).statusText(.english))
+                .contains("Last reading"))
+        }
     }
 
     func testSkippedUnknownAccountDoesNotBlockTotalsOrChangeAccountCounts() throws {
@@ -191,10 +250,12 @@ final class Sub2APIPoolAggregatorTests: XCTestCase {
         XCTAssertEqual(snapshot.effectiveCapacity.availableAccounts, 2)
         XCTAssertEqual(snapshot.effectiveCapacity.windowLimitedAccounts, 1)
         XCTAssertEqual(snapshot.effectiveCapacity.remainingEquivalentAccounts, 0.8, accuracy: 0.000_001)
-        XCTAssertEqual(snapshot.effectiveCapacity.availableAccountRemainingFraction, 0.4)
-        XCTAssertEqual(snapshot.fiveHour.observedAccounts, 3)
+        XCTAssertEqual(snapshot.effectiveCapacity.availableAccountRemainingFraction, 0.8)
+        XCTAssertEqual(snapshot.displayedRemainingFraction, 0.4)
+        XCTAssertEqual(snapshot.pendingCapacityAccounts, 1)
+        XCTAssertEqual(snapshot.fiveHour.observedAccounts, 2)
         XCTAssertEqual(snapshot.fiveHour.remainingEquivalentAccounts, 1, accuracy: 0.000_001)
-        XCTAssertEqual(try XCTUnwrap(snapshot.fiveHour.remainingFraction), 1.0 / 3, accuracy: 0.000_001)
+        XCTAssertEqual(try XCTUnwrap(snapshot.fiveHour.remainingFraction), 0.5, accuracy: 0.000_001)
         XCTAssertEqual(snapshot.sevenDay.remainingEquivalentAccounts, 0.8, accuracy: 0.000_001)
         XCTAssertEqual(snapshot.plans.first?.plan, "Pro")
         XCTAssertEqual(snapshot.plans.first?.accountCount, 2)
@@ -549,9 +610,11 @@ final class Sub2APIPoolAggregatorTests: XCTestCase {
         XCTAssertNil(snapshot.displayedRemainingFraction)
         XCTAssertEqual(snapshot.effectiveCapacity.observedAccounts, 2)
         XCTAssertEqual(snapshot.effectiveCapacity.availableAccounts, 2)
-        XCTAssertEqual(snapshot.effectiveCapacity.poolRemainingFraction, 0)
-        XCTAssertEqual(snapshot.effectiveCapacity.availableAccountRemainingFraction, 0)
-        XCTAssertEqual(snapshot.effectiveCapacity.totalAvailableRemainingFraction, 0)
+        XCTAssertNil(snapshot.effectiveCapacity.poolRemainingFraction)
+        XCTAssertNil(snapshot.effectiveCapacity.availableAccountRemainingFraction)
+        XCTAssertNil(snapshot.effectiveCapacity.totalAvailableRemainingFraction)
+        XCTAssertEqual(snapshot.fiveHour.remainingFraction, 1)
+        XCTAssertNil(snapshot.sevenDay.remainingFraction)
     }
 
     func testTotalAvailableCapacityAddsUsableAccountsInsteadOfAveragingThem() throws {
@@ -726,15 +789,15 @@ final class Sub2APIPoolAggregatorTests: XCTestCase {
         XCTAssertEqual(snapshot.totalCapacityWeight, 1, accuracy: 0.000_001)
     }
 
-    func testUnconfiguredProAccountSuppressesPoolPercentage() {
+    func testUnconfiguredProDoesNotHideConfiguredAccountsOrGuessItsWeight() {
         let now = Date()
         let snapshot = Sub2APIPoolAggregator.aggregate(
             accounts: [
                 account(
                     id: 1,
                     capacityTier: nil,
-                    fiveHour: 0,
-                    sevenDay: 0,
+                    fiveHour: 60,
+                    sevenDay: 25,
                     updatedAt: now
                 ),
                 account(id: 2, capacityTier: .plus, fiveHour: 0, sevenDay: 0, updatedAt: now)
@@ -745,7 +808,10 @@ final class Sub2APIPoolAggregatorTests: XCTestCase {
 
         XCTAssertEqual(snapshot.unconfiguredCapacityAccounts, 1)
         XCTAssertEqual(snapshot.totalCapacityWeight, 1, accuracy: 0.000_001)
-        XCTAssertNil(snapshot.displayedRemainingFraction)
+        XCTAssertEqual(snapshot.displayedRemainingFraction, 1)
+        XCTAssertEqual(snapshot.fiveHour.remainingFraction, 1)
+        XCTAssertEqual(snapshot.sevenDay.remainingFraction, 1)
+        XCTAssertTrue(CodexRelayQuota(status: .connected, snapshot: snapshot).needsAttention)
     }
 
     private func account(

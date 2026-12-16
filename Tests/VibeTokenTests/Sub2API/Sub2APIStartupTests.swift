@@ -390,7 +390,7 @@ private actor UnusedSub2APIClient: Sub2APIClientServing {
 
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws {}
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {}
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> { Set(accountIDs) }
 }
 
 private actor CountingSub2APIClient: Sub2APIClientServing {
@@ -411,7 +411,7 @@ private actor CountingSub2APIClient: Sub2APIClientServing {
 
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws {}
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {}
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> { Set(accountIDs) }
 }
 
 private actor DelayedUsageSub2APIClient: Sub2APIClientServing {
@@ -440,9 +440,10 @@ private actor DelayedUsageSub2APIClient: Sub2APIClientServing {
 
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws {}
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> {
         usageRefreshCount += 1
         try await Task.sleep(for: .milliseconds(40))
+        return Set(accountIDs)
     }
 }
 
@@ -478,7 +479,7 @@ private actor RecoveryTimingSub2APIClient: Sub2APIClientServing {
 
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws {}
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> {
         usageRefreshCount += 1
         if usageRefreshCount == 1 {
             recoveryAt = Date().addingTimeInterval(recoveryDelay)
@@ -486,6 +487,7 @@ private actor RecoveryTimingSub2APIClient: Sub2APIClientServing {
         if failedRefreshCounts.contains(usageRefreshCount) {
             throw Sub2APIError.serverUnavailable
         }
+        return Set(accountIDs)
     }
 
     private func timestamp(_ date: Date) -> String {
@@ -540,8 +542,9 @@ private actor CapacityRefreshSub2APIClient: Sub2APIClientServing {
 
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws {}
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> {
         usageRefreshCount += 1
+        return Set(accountIDs)
     }
 }
 

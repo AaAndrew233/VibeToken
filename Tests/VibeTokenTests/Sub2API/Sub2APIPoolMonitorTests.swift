@@ -50,7 +50,8 @@ final class Sub2APIPoolMonitorTests: XCTestCase {
             let unskipped = try await fixture.monitor.saveCapacitySelections([])
             XCTAssertEqual(unskipped?.skippedCapacityAccounts, 0)
             XCTAssertEqual(unskipped?.unconfiguredCapacityAccounts, 1)
-            XCTAssertNil(unskipped?.displayedRemainingFraction)
+            XCTAssertEqual(unskipped?.displayedRemainingFraction, 0.5)
+            XCTAssertEqual(unskipped?.pendingCapacityAccounts, 1)
             do {
                 _ = try await fixture.monitor.refresh(force: true)
                 XCTAssertFalse(schedulable)
@@ -462,7 +463,7 @@ final class Sub2APIPoolMonitorTests: XCTestCase {
         XCTAssertEqual(initial?.totalCapacityAccounts, 3)
         XCTAssertEqual(initial?.totalCapacityWeight, 1)
         XCTAssertEqual(initial?.unconfiguredCapacityAccounts, 2)
-        XCTAssertNil(initial?.displayedRemainingFraction)
+        XCTAssertEqual(initial?.displayedRemainingFraction, 1)
         XCTAssertEqual(initialOptions.map(\.accountID), [1, 2, 4])
         XCTAssertEqual(initialOptions.map(\.selectedTier), [nil, nil, .plus])
         XCTAssertEqual(initialOptions.map(\.detectedPlan), ["Pro", "Pro", "Plus"])
@@ -517,7 +518,7 @@ final class Sub2APIPoolMonitorTests: XCTestCase {
         let snapshotWithNewPro = try await monitorWithNewPro.refresh(force: true)
         XCTAssertEqual(snapshotWithNewPro?.unconfiguredCapacityAccounts, 1)
         XCTAssertEqual(snapshotWithNewPro?.requiresCapacityConfiguration, true)
-        XCTAssertNil(snapshotWithNewPro?.displayedRemainingFraction)
+        XCTAssertEqual(snapshotWithNewPro?.displayedRemainingFraction, 1)
 
         let monitorWithNewPlus = makeMonitor(
             client: FixedAccountsClient(accounts: try decodeAccountsWithNewAccount(plan: "plus")),
@@ -1067,7 +1068,7 @@ private actor FixedAccountsClient: Sub2APIClientServing {
 
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws {}
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {}
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> { Set(accountIDs) }
 }
 
 private actor RecordingAccountsClient: Sub2APIClientServing {
@@ -1113,8 +1114,9 @@ private actor RecordingAccountsClient: Sub2APIClientServing {
         credentialRequests.append(accountIDs)
     }
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> {
         usageRequests.append(accountIDs)
         if let usageError { throw usageError }
+        return Set(accountIDs)
     }
 }

@@ -93,7 +93,7 @@ struct Sub2APIEffectiveCapacitySnapshot: Equatable, Sendable {
     }
 
     var totalAvailableRemainingFraction: Double? {
-        guard availableAccounts > 0 else { return nil }
+        guard availableCapacityWeight > 0 else { return nil }
         return max(0, remainingEquivalentAccounts)
     }
 
@@ -121,6 +121,7 @@ struct Sub2APIPoolSnapshot: Equatable, Sendable {
     let fetchedAt: Date
     var hasEstimatedWeights: Bool = false
     var skippedCapacityAccounts: Int = 0
+    var isPartialReadback = false
 
     var totalCapacityAccounts: Int {
         effectiveCapacity.observedAccounts
@@ -140,9 +141,13 @@ struct Sub2APIPoolSnapshot: Equatable, Sendable {
     }
 
     var displayedRemainingFraction: Double? {
-        guard unconfiguredCapacityAccounts == 0,
-              missingWindowAccounts == 0, staleWindowAccounts == 0 else { return nil }
+        // 只知道受限账号的零贡献时，不能据此判断其余账号也已耗尽。
+        if pendingCapacityAccounts > 0 && effectiveCapacity.availableCapacityWeight == 0 { return nil }
         return effectiveCapacity.poolRemainingFraction
+    }
+
+    var pendingCapacityAccounts: Int {
+        unconfiguredCapacityAccounts + missingWindowAccounts + staleWindowAccounts
     }
 
     var requiresCapacityConfiguration: Bool {
@@ -213,7 +218,7 @@ enum Sub2APIPoolAggregator {
         let operationalIDs = Set(operational.map(\.id))
         let unavailable = physicalAccounts.count - operational.count
         let nonLimited = operational.filter {
-            $0.capacityTier != .excluded && !windowLimitedIDs.contains($0.id)
+            $0.capacityTier != nil && $0.capacityTier != .excluded && !windowLimitedIDs.contains($0.id)
         }
         let missing = nonLimited.filter {
             quotaStatuses[$0.id] == .unobserved
@@ -224,10 +229,7 @@ enum Sub2APIPoolAggregator {
         }
         let staleIDs = Set(stale.map(\.id))
         let unavailableCapacityIDs = Set(activeAccounts.map(\.id)).subtracting(operationalIDs)
-        let zeroContributionIDs = windowLimitedIDs
-            .union(unavailableCapacityIDs)
-            .union(staleIDs)
-            .union(missingIDs)
+        let zeroContributionIDs = windowLimitedIDs.union(unavailableCapacityIDs)
 
         let grouped = Dictionary(grouping: operational) { $0.proPlan?.displayName ?? $0.plan }
         let plans = grouped.map { plan, planAccounts in
@@ -241,13 +243,13 @@ enum Sub2APIPoolAggregator {
                     planAccounts,
                     window: .fiveHour,
                     zeroContributionIDs: zeroContributionIDs,
-                    fetchedAt: fetchedAt
+                    fetchedAt: fetchedAt, staleAfter: staleAfter
                 ),
                 sevenDay: summarize(
                     planAccounts,
                     window: .sevenDay,
                     zeroContributionIDs: zeroContributionIDs,
-                    fetchedAt: fetchedAt
+                    fetchedAt: fetchedAt, staleAfter: staleAfter
                 )
             )
         }
@@ -267,6 +269,7 @@ enum Sub2APIPoolAggregator {
             effectiveCapacity: effectiveCapacity(
                 activeAccounts,
                 zeroContributionIDs: zeroContributionIDs,
+                pendingIDs: staleIDs.union(missingIDs),
                 windowLimitedIDs: windowLimitedIDs,
                 availableIDs: availableIDs,
                 fetchedAt: fetchedAt,
@@ -276,13 +279,13 @@ enum Sub2APIPoolAggregator {
                 activeAccounts,
                 window: .fiveHour,
                 zeroContributionIDs: zeroContributionIDs,
-                fetchedAt: fetchedAt
+                fetchedAt: fetchedAt, staleAfter: staleAfter
             ),
             sevenDay: summarize(
                 activeAccounts,
                 window: .sevenDay,
                 zeroContributionIDs: zeroContributionIDs,
-                fetchedAt: fetchedAt
+                fetchedAt: fetchedAt, staleAfter: staleAfter
             ),
             plans: plans,
             fetchedAt: fetchedAt,
@@ -294,13 +297,14 @@ enum Sub2APIPoolAggregator {
     private static func effectiveCapacity(
         _ accounts: [Sub2APIAccountSnapshot],
         zeroContributionIDs: Set<Int64>,
+        pendingIDs: Set<Int64>,
         windowLimitedIDs: Set<Int64>,
         availableIDs: Set<Int64>,
         fetchedAt: Date,
         staleAfter: TimeInterval
     ) -> Sub2APIEffectiveCapacitySnapshot {
         let values = accounts.compactMap { account -> EffectiveAccountValue? in
-            let isUnavailable = zeroContributionIDs.contains(account.id)
+            let isUnavailable = zeroContributionIDs.contains(account.id) || pendingIDs.contains(account.id)
             let isWindowLimited = windowLimitedIDs.contains(account.id)
             let recoveryAt = isWindowLimited && account.capacityTier != .excluded
                 ? account.reliableEstimatedRecoveryAt(
@@ -320,7 +324,8 @@ enum Sub2APIPoolAggregator {
                 recoveryAt: recoveryAt,
                 isWindowLimited: isWindowLimited,
                 isAvailable: availableIDs.contains(account.id),
-                capacityWeight: account.capacityTier?.multiplier ?? 0
+                // 缺读数不扣减已知账号的比例；已确认受限的账号仍保留权重。
+                capacityWeight: pendingIDs.contains(account.id) ? 0 : account.capacityTier?.multiplier ?? 0
             )
         }
         let availableValues = values.filter(\.isAvailable)
@@ -380,30 +385,18 @@ enum Sub2APIPoolAggregator {
         _ accounts: [Sub2APIAccountSnapshot],
         window: Window,
         zeroContributionIDs: Set<Int64>,
-        fetchedAt: Date
+        fetchedAt: Date,
+        staleAfter: TimeInterval
     ) -> Sub2APIWindowSnapshot {
         let values: [(remaining: Double, resetAt: Date?, weight: Double)] = accounts.compactMap { account in
-            guard account.capacityTier != .excluded else { return nil }
+            guard let tier = account.capacityTier, tier != .excluded else { return nil }
             if window == .fiveHour && !account.requiresFiveHourWindow { return nil }
-            let remaining: Double
-            let resetAt: Date?
-            switch window {
-            case .fiveHour:
-                remaining = account.fiveHourUsedPercent.map {
-                    remainingFraction(usedPercent: $0)
-                } ?? 0
-                resetAt = account.fiveHourResetAt
-            case .sevenDay:
-                remaining = account.sevenDayUsedPercent.map {
-                    remainingFraction(usedPercent: $0)
-                } ?? 0
-                resetAt = account.sevenDayResetAt
-            }
-            return (
-                zeroContributionIDs.contains(account.id) ? 0 : remaining,
-                resetAt,
-                account.capacityTier?.multiplier ?? 0
-            )
+            let reset = window == .fiveHour ? account.fiveHourResetAt : account.sevenDayResetAt
+            if zeroContributionIDs.contains(account.id) { return (0, reset, tier.multiplier) }
+            // 一个窗口未上报或耗尽记录已过重置时间，不影响另一个仍有效的窗口。
+            guard let used = account.currentUsage(weekly: window == .sevenDay, at: fetchedAt, staleAfter: staleAfter)
+            else { return nil }
+            return (remainingFraction(usedPercent: used), reset, tier.multiplier)
         }
         let remaining = values.reduce(0.0) { partial, value in
             partial + value.remaining * value.weight
@@ -427,6 +420,26 @@ enum Sub2APIPoolAggregator {
 }
 
 extension Sub2APIAccountSnapshot {
+    func currentUsage(weekly: Bool, at date: Date, staleAfter: TimeInterval) -> Double? {
+        let reset = weekly ? sevenDayResetAt : fiveHourResetAt
+        guard let usageUpdatedAt, usageUpdatedAt >= date.addingTimeInterval(-max(0, staleAfter)),
+              let used = weekly ? sevenDayUsedPercent : fiveHourUsedPercent,
+              used.isFinite, (0...100).contains(used),
+              !Sub2APIAccountQuotaStatus.expired(used, reset, at: date) else { return nil }
+        return used
+    }
+
+    func partialWindow(for status: Sub2APIAccountQuotaStatus, at date: Date, staleAfter: TimeInterval)
+        -> Sub2APIAccountCapacityOption.PartialWindow? {
+        guard status == .stale || status == .unobserved || status == .exhaustedWithIncompleteData else { return nil }
+        for weekly in [false, true] {
+            if let used = currentUsage(weekly: weekly, at: date, staleAfter: staleAfter) {
+                return .init(weekly: weekly, remainingPercent: 100 - used, resetAt: weekly ? sevenDayResetAt : fiveHourResetAt)
+            }
+        }
+        return nil
+    }
+
     func runtimeStatus(at date: Date) -> Sub2APIAccountRuntimeStatus {
         Sub2APIAccountRuntimeStatus(
             status: status,

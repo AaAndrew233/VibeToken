@@ -460,7 +460,7 @@ final class Sub2APIClientTests: XCTestCase {
         }
     }
 
-    func testBatchUsageErrorsFailTheWholeRefresh() async throws {
+    func testBatchUsageExcludesFailedAccountsFromVerification() async throws {
         let loader = StubLoader(responses: [
             response(
                 status: 200,
@@ -472,15 +472,8 @@ final class Sub2APIClientTests: XCTestCase {
         )
         let client = Sub2APIClient(loader: loader, sessionStore: store, requestTimeout: 2)
 
-        do {
-            try await client.refreshAccountUsage(
-                baseURL: try XCTUnwrap(URL(string: "https://relay.example.com/api/v1")),
-                accountIDs: [2, 7]
-            )
-            XCTFail("Expected incomplete usage refresh")
-        } catch let error as Sub2APIError {
-            XCTAssertEqual(error, .usageRefreshIncomplete(refreshed: 1, total: 2))
-        }
+        let candidates = try await client.refreshAccountUsage(baseURL: URL(fileURLWithPath: "/fixture"), accountIDs: [2, 7])
+        XCTAssertEqual(candidates, [2])
     }
 
     func testRefreshAccountUsageRefreshesExpiredAuthorizationOnce() async throws {
@@ -607,7 +600,7 @@ final class Sub2APIClientTests: XCTestCase {
         XCTAssertEqual(requests[3].value(forHTTPHeaderField: "Authorization"), "Bearer new-access")
     }
 
-    func testPerAccountFallbackFailsWholeRefreshWhenOneAccountFails() async throws {
+    func testPerAccountFallbackKeepsSuccessfulProbesForVerification() async throws {
         let loader = StubLoader(responses: [
             response(status: 404, body: "Not Found"),
             response(status: 500, body: #"{"code":500,"message":"probe failed"}"#),
@@ -618,15 +611,10 @@ final class Sub2APIClientTests: XCTestCase {
         )
         let client = Sub2APIClient(loader: loader, sessionStore: store, requestTimeout: 2)
 
-        do {
-            try await client.refreshAccountUsage(
-                baseURL: try XCTUnwrap(URL(string: "https://relay.example.com/api/v1")),
-                accountIDs: [1, 2]
-            )
-            XCTFail("Expected incomplete usage refresh")
-        } catch let error as Sub2APIError {
-            XCTAssertEqual(error, .usageRefreshIncomplete(refreshed: 1, total: 2))
-        }
+        let candidates = try await client.refreshAccountUsage(
+            baseURL: try XCTUnwrap(URL(string: "https://relay.example.com/api/v1")), accountIDs: [1, 2])
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertTrue(candidates.isSubset(of: [1, 2]))
 
         let requests = await loader.requests()
         XCTAssertEqual(requests.count, 3)

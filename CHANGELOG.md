@@ -24,6 +24,8 @@
 
 ### Fixed
 
+- Keep Codex relay balances visible when individual accounts are missing readings or weights. Show 5-hour and weekly balances independently, mark partial updates and retain the previous reading and timestamp through a failed refresh.
+
 - Corrected Gemini CLI token totals by counting visible output, thinking and tool input once. Prefer the actual response model over the Antigravity display name and recognize documented model aliases and dated snapshots.
 - Separate reported pricing tiers before aggregation, preserve Codex thread defaults across incremental reads and apply eligible background discounts. Distinguish OpenCode Console routes from upstream models and count OpenCode cache writes.
 - Split overview and trend estimates by effective price and per-request context length, so crossing a promotion boundary no longer reprices earlier calls at the last rate. Corrected GPT-5.6 Sol and Claude Sonnet 5 historical estimates.

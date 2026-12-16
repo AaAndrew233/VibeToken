@@ -349,7 +349,7 @@ struct Sub2APIConnectionView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            accountQuotaView(option.quotaPresentation)
+            accountQuotaView(option)
                 .frame(width: quotaWidth, alignment: .leading)
 
             Group {
@@ -423,8 +423,8 @@ struct Sub2APIConnectionView: View {
     }
 
     @ViewBuilder
-    private func accountQuotaView(_ presentation: Sub2APIAccountQuotaPresentation) -> some View {
-        switch presentation {
+    private func accountQuotaView(_ option: Sub2APIAccountCapacityOption) -> some View {
+        switch option.quotaPresentation {
         case .weekly(let remaining, let resetAt):
             windowMeter(weekly: true, remaining: remaining, reset: resetAt)
         case .current(
@@ -437,10 +437,13 @@ struct Sub2APIConnectionView: View {
                 windowMeter(weekly: false, remaining: fiveHourRemainingPercent, reset: fiveHourResetAt)
                 windowMeter(weekly: true, remaining: sevenDayRemainingPercent, reset: sevenDayResetAt)
             }
-        case .stale:
-            Text(state.text(.staleData)).font(InkType.label).foregroundStyle(QuotaInk.muted)
-        case .unobserved:
-            Text(state.text(.missingWindow)).font(InkType.label).foregroundStyle(QuotaInk.muted)
+        case .stale, .unobserved:
+            if let window = option.partialWindow {
+                windowMeter(weekly: window.weekly, remaining: window.remainingPercent, reset: window.resetAt)
+            } else {
+                Text(state.text(option.quotaPresentation == .stale ? .staleData : .missingWindow))
+                    .font(InkType.label).foregroundStyle(QuotaInk.muted)
+            }
         }
     }
 

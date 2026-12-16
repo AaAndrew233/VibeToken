@@ -86,9 +86,7 @@ struct Sub2APIPoolSection: View {
                 diagnostic(state.text(.unavailableAccounts), snapshot.unavailableAccounts, color: .orange)
                 diagnostic(
                     state.text(.dataIssues),
-                    snapshot.staleWindowAccounts
-                        + snapshot.missingWindowAccounts
-                        + snapshot.unconfiguredCapacityAccounts,
+                    snapshot.pendingCapacityAccounts,
                     color: .secondary
                 )
             }
@@ -222,11 +220,10 @@ struct Sub2APIPoolSection: View {
                 .foregroundStyle(hasCapacity ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
-            ProgressView(
-                value: snapshot.displayedRemainingFraction ?? 0
-            )
-                .tint(.teal)
-            Text(poolWindowCapacityText(snapshot))
+            if let remaining = snapshot.displayedRemainingFraction {
+                ProgressView(value: remaining).tint(.teal)
+            }
+            Text(snapshot.windowText ?? state.text(.noWindowData))
                 .font(.system(size: 10, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -334,21 +331,6 @@ struct Sub2APIPoolSection: View {
         return "\(capacityPercentText(remaining)) / \(capacityPercentText(1))"
     }
 
-    private func poolWindowCapacityText(_ snapshot: Sub2APIPoolSnapshot) -> String {
-        guard snapshot.unconfiguredCapacityAccounts == 0 else {
-            return "\(state.text(.unconfiguredCapacity)) \(snapshot.unconfiguredCapacityAccounts)"
-        }
-        guard snapshot.displayedRemainingFraction != nil else { return state.text(.noWindowData) }
-        var windows: [String] = []
-        if let remaining = snapshot.fiveHour.remainingFraction {
-            windows.append("5h \(capacityPercentText(remaining))")
-        }
-        if let remaining = snapshot.sevenDay.remainingFraction {
-            windows.append("7d \(capacityPercentText(remaining))")
-        }
-        return windows.joined(separator: " · ")
-    }
-
     private func capacityPercentText(_ equivalentAccounts: Double) -> String {
         let formatter = NumberFormatter()
         formatter.locale = locale
@@ -367,7 +349,7 @@ struct Sub2APIPoolSection: View {
     }
 
     private func limitingText(_ snapshot: Sub2APIPoolSnapshot) -> String? {
-        guard snapshot.displayedRemainingFraction != nil,
+        guard snapshot.pendingCapacityAccounts == 0, snapshot.displayedRemainingFraction != nil,
               let sevenDay = snapshot.sevenDay.remainingFraction else { return nil }
         guard let fiveHour = snapshot.fiveHour.remainingFraction else {
             return state.text(.limitedBySevenDay)

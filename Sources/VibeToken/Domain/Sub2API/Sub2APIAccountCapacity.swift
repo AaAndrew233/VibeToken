@@ -119,6 +119,12 @@ struct Sub2APIAccountCapacityConfiguration: Codable, Equatable, Sendable {
 }
 
 struct Sub2APIAccountCapacityOption: Identifiable, Equatable, Sendable {
+    struct PartialWindow: Equatable, Sendable {
+        let weekly: Bool
+        let remainingPercent: Double
+        let resetAt: Date?
+    }
+
     let accountID: Int64
     let displayName: String?
     let detectedPlan: String
@@ -130,6 +136,7 @@ struct Sub2APIAccountCapacityOption: Identifiable, Equatable, Sendable {
     let nextRecoveryAt: Date?
     var unavailableReason: Sub2APIAccountUnavailableReason? = nil
     var proPlan: Sub2APIProPlan? = nil
+    var partialWindow: PartialWindow? = nil
 
     var id: Int64 { accountID }
 
@@ -332,10 +339,8 @@ enum Sub2APIAccountQuotaStatus: Equatable, Sendable {
         }
 
         // 已过重置时间的耗尽记录只能等待刷新，不能继续证明账号受限。
-        let fiveHourExpired = fiveHourUsedPercent.map { $0 >= 100 } == true
-            && fiveHourResetAt.map { $0 <= observedAt } == true
-        let sevenDayExpired = sevenDayUsedPercent.map { $0 >= 100 } == true
-            && sevenDayResetAt.map { $0 <= observedAt } == true
+        let fiveHourExpired = Self.expired(fiveHourUsedPercent, fiveHourResetAt, at: observedAt)
+        let sevenDayExpired = Self.expired(sevenDayUsedPercent, sevenDayResetAt, at: observedAt)
         let hasConfirmedExhaustion = (fiveHourUsedPercent.map { $0.isFinite && $0 >= 100 } == true
             && !fiveHourExpired)
             || (sevenDayUsedPercent.map { $0.isFinite && $0 >= 100 } == true && !sevenDayExpired)
@@ -363,6 +368,11 @@ enum Sub2APIAccountQuotaStatus: Equatable, Sendable {
             fiveHourRemainingPercent: fiveHourRemainingPercent,
             sevenDayRemainingPercent: sevenDayRemainingPercent
         )
+    }
+
+    static func expired(_ used: Double?, _ reset: Date?, at date: Date) -> Bool {
+        guard let used, let reset else { return false }
+        return used >= 100 && reset <= date
     }
 
     private static func remainingPercent(usedPercent: Double?) -> Double? {

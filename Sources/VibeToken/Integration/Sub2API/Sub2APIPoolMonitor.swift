@@ -20,6 +20,8 @@ actor Sub2APIPoolMonitor {
     private var cachedConnection: Sub2APIConnection?
     private var lastUsageRefreshAt: Date?
     private var lastSuccessfulUsageRefreshAt: Date?
+    private var usageRefreshError: Sub2APIError?
+    private(set) var partialSnapshot: Sub2APIPoolSnapshot?
     private var supportsUsageRefresh = true
     private var hasLoadedSavedConnection = false
     private var pendingTwoFactor: (connection: Sub2APIConnection, tempToken: String)?
@@ -79,6 +81,7 @@ actor Sub2APIPoolMonitor {
                 try? sessionStore.delete()
                 throw error
             }
+            if cachedConnection != connection { clearReadings() }
             cachedConnection = connection
             hasLoadedSavedConnection = true
             pendingTwoFactor = nil
@@ -107,6 +110,7 @@ actor Sub2APIPoolMonitor {
             try? sessionStore.delete()
             throw error
         }
+        if cachedConnection != pendingTwoFactor.connection { clearReadings() }
         cachedConnection = pendingTwoFactor.connection
         hasLoadedSavedConnection = true
         self.pendingTwoFactor = nil
@@ -117,20 +121,25 @@ actor Sub2APIPoolMonitor {
         if !force,
            let cachedSnapshot,
            Date().timeIntervalSince(cachedSnapshot.fetchedAt) < minimumRefreshInterval {
+            if let usageRefreshError { throw usageRefreshError }
             return cachedSnapshot
         }
 
         let fetchedAt = Date()
-        var payloads = try await client.fetchAccounts(
-            baseURL: connection.baseURL,
-            pageSize: pageSize,
-            maximumPages: maximumPages
-        )
+        var payloads: [Sub2APIAccountPayload]
+        do {
+            payloads = try await client.fetchAccounts(
+                baseURL: connection.baseURL, pageSize: pageSize, maximumPages: maximumPages)
+        } catch {
+            if force && !(error is CancellationError) {
+                usageRefreshError = error as? Sub2APIError ?? .serverUnavailable
+            }
+            throw error
+        }
         let usageAccountIDs = try quotaAccountIDs(in: payloads)
         let cachedUsageAccountIDs = try quotaAccountIDs(in: cachedAccountPayloads)
         let accountSetChanged = cachedSnapshot != nil
             && usageAccountIDs != cachedUsageAccountIDs
-        configurationAccountPayloads = payloads
         if force {
             supportsUsageRefresh = true
         }
@@ -138,6 +147,8 @@ actor Sub2APIPoolMonitor {
             throw Sub2APIError.incompatibleServer
         }
         if (force || accountSetChanged || shouldRefreshUsage(at: fetchedAt)), !usageAccountIDs.isEmpty {
+            configurationAccountPayloads = payloads
+            partialSnapshot = nil
             lastUsageRefreshAt = fetchedAt
             do {
                 payloads = try await refreshAndVerifyUsage(
@@ -146,14 +157,23 @@ actor Sub2APIPoolMonitor {
                     startedAt: fetchedAt
                 )
                 lastSuccessfulUsageRefreshAt = Date()
-            } catch Sub2APIError.incompatibleServer {
-                supportsUsageRefresh = false
-                throw Sub2APIError.incompatibleServer
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let failure = error as? Sub2APIError ?? .serverUnavailable
+                if failure == .incompatibleServer { supportsUsageRefresh = false }
+                usageRefreshError = failure
+                throw failure
             }
+        } else if let usageRefreshError, !usageAccountIDs.isEmpty {
+            // 轻量轮询不能把未验真的读数变成刷新成功。
+            throw usageRefreshError
         }
+        usageRefreshError = nil
+        partialSnapshot = nil
         cachedAccountPayloads = payloads
         configurationAccountPayloads = payloads
-        let snapshot = try aggregateCachedAccounts(fetchedAt: fetchedAt)
+        let snapshot = try aggregate(payloads, fetchedAt: fetchedAt)
         cachedSnapshot = snapshot
         return snapshot
     }
@@ -213,7 +233,8 @@ actor Sub2APIPoolMonitor {
                     staleAfter: staleAfter
                 ),
                 unavailableReason: snapshot.unavailableReason(at: observedAt),
-                proPlan: snapshot.proPlan
+                proPlan: snapshot.proPlan,
+                partialWindow: snapshot.partialWindow(for: quotaStatus, at: observedAt, staleAfter: staleAfter)
             )
         }
         return Sub2APIAccountCapacityOption.sorted(options)
@@ -259,34 +280,40 @@ actor Sub2APIPoolMonitor {
         try capacityConfigurationStore.save(configuration)
 
         guard let fetchedAt = cachedSnapshot?.fetchedAt else { return nil }
-        let snapshot = try aggregateCachedAccounts(fetchedAt: fetchedAt)
+        let snapshot = try aggregate(cachedAccountPayloads, fetchedAt: fetchedAt)
         cachedSnapshot = snapshot
         return snapshot
     }
 
     func disconnect() throws {
         pendingTwoFactor = nil
-        cachedSnapshot = nil
-        cachedAccountPayloads = []
-        configurationAccountPayloads = nil
+        clearReadings()
         cachedConnection = nil
-        lastUsageRefreshAt = nil
-        lastSuccessfulUsageRefreshAt = nil
-        supportsUsageRefresh = true
         hasLoadedSavedConnection = true
         try sessionStore.delete()
         try connectionStore.delete()
+    }
+
+    private func clearReadings() {
+        cachedSnapshot = nil
+        cachedAccountPayloads = []
+        configurationAccountPayloads = nil
+        lastUsageRefreshAt = nil
+        lastSuccessfulUsageRefreshAt = nil
+        usageRefreshError = nil
+        partialSnapshot = nil
+        supportsUsageRefresh = true
     }
 
     func cancelTwoFactor() {
         pendingTwoFactor = nil
     }
 
-    private func aggregateCachedAccounts(fetchedAt: Date) throws -> Sub2APIPoolSnapshot {
+    private func aggregate(_ payloads: [Sub2APIAccountPayload], fetchedAt: Date) throws -> Sub2APIPoolSnapshot {
         let tiers = try savedTiers()
         let proPlans = try savedProPlans()
         return Sub2APIPoolAggregator.aggregate(
-            accounts: cachedAccountPayloads.map { payload in
+            accounts: payloads.map { payload in
                 payload.snapshot(
                     now: fetchedAt,
                     capacityTier: tiers[payload.id],
@@ -315,10 +342,14 @@ actor Sub2APIPoolMonitor {
             let accountIDs = try quotaAccountIDs(in: baselinePayloads)
             guard !accountIDs.isEmpty else { return baselinePayloads }
 
-            try await client.refreshAccountUsage(baseURL: baseURL, accountIDs: accountIDs.sorted())
+            let candidates = try await client.refreshAccountUsage(baseURL: baseURL, accountIDs: accountIDs.sorted())
+            guard !candidates.isEmpty else {
+                throw Sub2APIError.usageRefreshIncomplete(refreshed: 0, total: accountIDs.count)
+            }
             let readback = try await waitForVerifiedUsage(
                 baseURL: baseURL,
                 baselinePayloads: baselinePayloads,
+                candidates: candidates,
                 startedAt: startedAt
             )
             switch readback {
@@ -329,8 +360,15 @@ actor Sub2APIPoolMonitor {
                     throw Sub2APIError.accountPoolChangedDuringRefresh
                 }
                 baselinePayloads = payloads
-            case .incomplete(let refreshed, let total):
-                throw Sub2APIError.usageRefreshIncomplete(refreshed: refreshed, total: total)
+            case .incomplete(let payloads, let refreshed):
+                // 部分回读可供展示，但不能覆盖已验真的缓存或更新正式成功时间。
+                configurationAccountPayloads = payloads
+                var partial = try aggregate(payloads, fetchedAt: Date())
+                if partial.fiveHour.remainingFraction != nil || partial.sevenDay.remainingFraction != nil {
+                    partial.isPartialReadback = true
+                    partialSnapshot = partial
+                }
+                throw Sub2APIError.usageRefreshIncomplete(refreshed: refreshed, total: accountIDs.count)
             }
         }
 
@@ -340,6 +378,7 @@ actor Sub2APIPoolMonitor {
     private func waitForVerifiedUsage(
         baseURL: URL,
         baselinePayloads: [Sub2APIAccountPayload],
+        candidates: Set<Int64>,
         startedAt: Date
     ) async throws -> UsageReadbackResult {
         let baselineByID = Dictionary(
@@ -348,12 +387,9 @@ actor Sub2APIPoolMonitor {
         )
         let expectedIDs = try quotaAccountIDs(in: baselinePayloads)
         let proPlans = try savedProPlans()
-        var latestPayloads = baselinePayloads
-        var latestVerifiedCount = 0
-
         for attempt in 0..<usageReadbackAttempts {
             try Task.checkCancellation()
-            latestPayloads = try await client.fetchAccounts(
+            let latestPayloads = try await client.fetchAccounts(
                 baseURL: baseURL,
                 pageSize: pageSize,
                 maximumPages: maximumPages
@@ -363,67 +399,43 @@ actor Sub2APIPoolMonitor {
                 return .accountSetChanged(latestPayloads)
             }
 
-            let currentByID = Dictionary(
-                latestPayloads.map { ($0.id, $0) },
-                uniquingKeysWith: { _, latest in latest }
-            )
             let verificationDate = Date()
-            latestVerifiedCount = expectedIDs.reduce(into: 0) { count, accountID in
-                guard let baseline = baselineByID[accountID],
-                      let current = currentByID[accountID],
-                      usageIsVerified(
-                          current,
-                          comparedWith: baseline,
-                          startedAt: startedAt,
-                          verificationDate: verificationDate,
-                          proPlan: proPlans[accountID]
-                      )
-                else { return }
-                count += 1
+            var verified = Set<Int64>()
+            let readings = latestPayloads.map { payload -> Sub2APIAccountPayload in
+                guard expectedIDs.contains(payload.id) else { return payload }
+                guard candidates.contains(payload.id), let baseline = baselineByID[payload.id] else {
+                    return payload.withoutUsage()
+                }
+                let current = payload.snapshot(now: verificationDate, proPlan: proPlans[payload.id])
+                if !current.schedulable || current.hasActiveRateLimit(at: verificationDate)
+                    || current.isTemporarilyUnavailable(at: verificationDate) {
+                    verified.insert(payload.id)
+                    return payload
+                }
+                guard let updated = current.usageUpdatedAt else { return payload.withoutUsage() }
+                if let previous = baseline.snapshot(now: verificationDate).usageUpdatedAt,
+                   updated <= previous, updated < startedAt.addingTimeInterval(-5) {
+                    // 保留真正过期的状态；仍在缓存有效期内的旧值不能参与本轮汇总。
+                    return updated < verificationDate.addingTimeInterval(-staleAfter) ? payload : payload.withoutUsage()
+                }
+                let windows = [current.fiveHourUsedPercent, current.sevenDayUsedPercent].compactMap { $0 }
+                guard windows.allSatisfy({ $0.isFinite && (0...100).contains($0) }) else {
+                    return payload.withoutUsage()
+                }
+                if current.sevenDayUsedPercent != nil && (!current.requiresFiveHourWindow || current.fiveHourUsedPercent != nil) {
+                    verified.insert(payload.id)
+                }
+                return payload
             }
-            if latestVerifiedCount == expectedIDs.count {
+            if verified == expectedIDs {
                 return .verified(latestPayloads)
             }
-
-            if attempt + 1 < usageReadbackAttempts {
-                try await Task.sleep(for: usageReadbackDelay)
+            if verified == candidates || attempt + 1 == usageReadbackAttempts {
+                return .incomplete(readings, refreshed: verified.count)
             }
+            try await Task.sleep(for: usageReadbackDelay)
         }
-
-        return .incomplete(refreshed: latestVerifiedCount, total: expectedIDs.count)
-    }
-
-    private func usageIsVerified(
-        _ current: Sub2APIAccountPayload,
-        comparedWith baseline: Sub2APIAccountPayload,
-        startedAt: Date,
-        verificationDate: Date,
-        proPlan: Sub2APIProPlan?
-    ) -> Bool {
-        let currentSnapshot = current.snapshot(now: verificationDate, proPlan: proPlan)
-        if !currentSnapshot.schedulable
-            || currentSnapshot.hasActiveRateLimit(at: verificationDate)
-            || currentSnapshot.isTemporarilyUnavailable(at: verificationDate) {
-            return true
-        }
-
-        let fiveHourIsValid = !currentSnapshot.requiresFiveHourWindow
-            || currentSnapshot.fiveHourUsedPercent.map { $0.isFinite && (0...100).contains($0) } == true
-        guard fiveHourIsValid,
-              let sevenDay = currentSnapshot.sevenDayUsedPercent,
-              sevenDay.isFinite,
-              (0...100).contains(sevenDay),
-              let currentUpdatedAt = currentSnapshot.usageUpdatedAt
-        else {
-            return false
-        }
-
-        let baselineUpdatedAt = baseline.snapshot(now: verificationDate).usageUpdatedAt
-        guard let baselineUpdatedAt else {
-            return true
-        }
-        return currentUpdatedAt > baselineUpdatedAt
-            || currentUpdatedAt >= startedAt.addingTimeInterval(-5)
+        throw Sub2APIError.usageRefreshIncomplete(refreshed: 0, total: expectedIDs.count)
     }
 
     private func activePhysicalAccountIDs(
@@ -465,5 +477,5 @@ actor Sub2APIPoolMonitor {
 private enum UsageReadbackResult {
     case verified([Sub2APIAccountPayload])
     case accountSetChanged([Sub2APIAccountPayload])
-    case incomplete(refreshed: Int, total: Int)
+    case incomplete([Sub2APIAccountPayload], refreshed: Int)
 }

@@ -12,7 +12,7 @@ protocol Sub2APIClientServing: Sendable {
     func completeTwoFactor(baseURL: URL, tempToken: String, code: String) async throws -> Sub2APISession
     func fetchAccounts(baseURL: URL, pageSize: Int, maximumPages: Int) async throws -> [Sub2APIAccountPayload]
     func refreshAccountCredentials(baseURL: URL, accountIDs: [Int64]) async throws
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64>
 }
 
 actor Sub2APIClient: Sub2APIClientServing {
@@ -246,9 +246,11 @@ actor Sub2APIClient: Sub2APIClientServing {
         }
     }
 
-    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws {
+    // 只返回可继续回读验真的账号。单号失败不能使其余探测结果丢失。
+    @discardableResult
+    func refreshAccountUsage(baseURL: URL, accountIDs: [Int64]) async throws -> Set<Int64> {
         let normalizedIDs = Array(Set(accountIDs.filter { $0 > 0 })).sorted()
-        guard !normalizedIDs.isEmpty else { return }
+        guard !normalizedIDs.isEmpty else { return [] }
 
         let body = try encoder.encode(BatchUsageRequest(accountIDs: normalizedIDs, force: true))
         var session = try await validSession(baseURL: baseURL)
@@ -270,12 +272,9 @@ actor Sub2APIClient: Sub2APIClientServing {
                     PrivacyLog.relay.warning(
                         "Sub2API batch usage refresh reported \(failedAccountIDs.count, privacy: .public) account errors"
                     )
-                    throw Sub2APIError.usageRefreshIncomplete(
-                        refreshed: response.usageAccountIDs.intersection(requestedAccountIDs).count,
-                        total: requestedAccountIDs.count
-                    )
+                    return response.usageAccountIDs.intersection(requestedAccountIDs).subtracting(failedAccountIDs)
                 }
-                return
+                return requestedAccountIDs
             } catch Sub2APIError.unauthorized {
                 guard !retriedAuthorization else { throw Sub2APIError.unauthorized }
                 session = try await refreshSession(baseURL: baseURL, current: session)
@@ -285,7 +284,7 @@ actor Sub2APIClient: Sub2APIClientServing {
             }
         }
 
-        try await refreshReleasedAccountUsage(
+        return try await refreshReleasedAccountUsage(
             baseURL: baseURL,
             accountIDs: normalizedIDs,
             session: session,
@@ -298,7 +297,7 @@ actor Sub2APIClient: Sub2APIClientServing {
         accountIDs: [Int64],
         session initialSession: Sub2APISession,
         authorizationAlreadyRetried: Bool
-    ) async throws {
+    ) async throws -> Set<Int64> {
         var session = initialSession
         var pendingAccountIDs = accountIDs
         var refreshedAccountIDs: Set<Int64> = []
@@ -314,21 +313,15 @@ actor Sub2APIClient: Sub2APIClientServing {
                 throw Sub2APIError.incompatibleServer
             }
             refreshedAccountIDs.formUnion(results.compactMap(\.refreshedAccountID))
-            if results.contains(where: { $0.failedAccountID != nil }) {
-                throw Sub2APIError.usageRefreshIncomplete(
-                    refreshed: refreshedAccountIDs.count,
-                    total: accountIDs.count
-                )
-            }
-
             let unauthorizedAccountIDs = results.compactMap(\.unauthorizedAccountID)
-            guard !unauthorizedAccountIDs.isEmpty else { return }
+            guard !unauthorizedAccountIDs.isEmpty else { break }
             guard !retriedAuthorization else { throw Sub2APIError.unauthorized }
 
             session = try await refreshSession(baseURL: baseURL, current: session)
             pendingAccountIDs = unauthorizedAccountIDs
             retriedAuthorization = true
         }
+        return refreshedAccountIDs
     }
 
     private func refreshReleasedAccountUsage(
@@ -390,7 +383,7 @@ actor Sub2APIClient: Sub2APIClientServing {
         } catch Sub2APIError.incompatibleServer {
             return .incompatibleServer
         } catch {
-            return .failed(accountID)
+            return .failed
         }
     }
 
@@ -631,7 +624,7 @@ private enum AccountUsageRefreshResult: Sendable {
     case refreshed(Int64)
     case unauthorized(Int64)
     case incompatibleServer
-    case failed(Int64)
+    case failed
 
     var refreshedAccountID: Int64? {
         guard case .refreshed(let accountID) = self else { return nil }
@@ -640,11 +633,6 @@ private enum AccountUsageRefreshResult: Sendable {
 
     var unauthorizedAccountID: Int64? {
         guard case .unauthorized(let accountID) = self else { return nil }
-        return accountID
-    }
-
-    var failedAccountID: Int64? {
-        guard case .failed(let accountID) = self else { return nil }
         return accountID
     }
 
