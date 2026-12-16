@@ -148,7 +148,7 @@ actor GeminiCLIUsageAdapter: UsageSourceAdapter {
             return LocalUsageEvent(
                 idempotencyKey: "\(sourceIdentifier):\(sessionIdentifier):\(messageIdentity)",
                 sessionIdentifier: sessionIdentifier,
-                model: LocalUsageValue.string(message["model"]),
+                model: Self.pricingModel(from: message),
                 projectLabel: project,
                 occurredAt: occurredAt,
                 counters: counters,
@@ -253,37 +253,36 @@ actor GeminiCLIUsageAdapter: UsageSourceAdapter {
         }
     }
 
-    private static func counters(from message: [String: Any]) -> TokenUsageCounters? {
-        if let tokens = LocalUsageValue.dictionary(message["tokens"]) {
-            let cached = LocalUsageValue.count(tokens["cached"])
-            let reasoning = LocalUsageValue.count(tokens["thoughts"])
-            return LocalUsageValue.counters(
-                input: max(0, LocalUsageValue.count(tokens["input"]) - cached),
-                cachedInput: cached,
-                cacheWrite: 0,
-                output: max(0, LocalUsageValue.count(tokens["output"]) - reasoning),
-                reasoning: reasoning
-            )
-        }
-        guard let usage = LocalUsageValue.dictionary(message["usageMetadata"])
-                ?? LocalUsageValue.dictionary(message["usage"]) else {
-            return nil
-        }
-        let cached = LocalUsageValue.count(usage["cachedContentTokenCount"])
-        let reasoning = LocalUsageValue.count(usage["thoughtsTokenCount"])
-        let rawInput = LocalUsageValue.count(usage["promptTokenCount"])
-        let rawOutput = LocalUsageValue.count(usage["candidatesTokenCount"])
+    static func pricingModel(from message: [String: Any]) -> String? {
+        let metadata = LocalUsageValue.dictionary(message["usageMetadata"])
+            ?? LocalUsageValue.dictionary(message["usage"]) ?? [:]
+        let tokens = LocalUsageValue.dictionary(message["tokens"]) ?? [:]
+        return UsagePricing.model(
+            LocalUsageValue.string(message["modelVersion"]) ?? LocalUsageValue.string(message["model"]),
+            from: metadata, tokens, message
+        )
+    }
+
+    static func counters(from message: [String: Any]) -> TokenUsageCounters? {
+        let tokens = LocalUsageValue.dictionary(message["tokens"])
+        let metadata = LocalUsageValue.dictionary(message["usageMetadata"])
+            ?? LocalUsageValue.dictionary(message["usage"])
+        guard tokens != nil || metadata != nil else { return nil }
+        // 两种记录可能并存，按字段补缺，避免漏掉只在元数据中出现的思考或工具输入。
+        let usage = metadata ?? [:]
+        let prompt = LocalUsageValue.count(tokens?["input"] ?? usage["promptTokenCount"] ?? usage["input_tokens"])
+        let cached = min(prompt, LocalUsageValue.count(tokens?["cached"] ?? usage["cachedContentTokenCount"]))
+        let tool = LocalUsageValue.count(tokens?["tool"] ?? usage["toolUsePromptTokenCount"])
+        let reasoning = LocalUsageValue.count(tokens?["thoughts"] ?? usage["thoughtsTokenCount"])
+        // Gemini CLI 的 output 就是 candidatesTokenCount，不含 thoughts；兼容字段 output_tokens 才含推理。
+        let candidates = tokens?["output"] ?? usage["candidatesTokenCount"]
+        let output = candidates.map { LocalUsageValue.count($0) }
+            ?? max(0, LocalUsageValue.count(usage["output_tokens"]) - reasoning)
         return LocalUsageValue.counters(
-            input: max(
-                0,
-                (rawInput > 0 ? rawInput : LocalUsageValue.count(usage["input_tokens"])) - cached
-            ),
+            input: LocalUsageValue.saturatingAdd(prompt - cached, tool),
             cachedInput: cached,
             cacheWrite: 0,
-            output: max(
-                0,
-                (rawOutput > 0 ? rawOutput : LocalUsageValue.count(usage["output_tokens"])) - reasoning
-            ),
+            output: output,
             reasoning: reasoning
         )
     }

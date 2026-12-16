@@ -3,6 +3,85 @@ import XCTest
 @testable import VibeToken
 
 final class CodexTokenEventParserTests: XCTestCase {
+    func testModelOnlyOnUsageCarriesWithoutItsOneTimeTier() throws {
+        let fileURL = try makeFixture(lines: [
+            #"{"timestamp":"2026-12-16T00:00:00Z","type":"event_msg","payload":{"type":"token_count","model":"gpt-6.3-astra","service_tier":"priority","info":{"total_token_usage":{"input_tokens":10,"output_tokens":0,"total_tokens":10}}}}"#,
+            #"{"timestamp":"2026-12-16T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":0,"total_tokens":20}}}}"#
+        ])
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        let parser = CodexTokenEventParser()
+        let batch = try parser.parseIncrementalUsage(
+            in: fileURL, sessionIdentifier: "fixture", initialState: .initial,
+            chunkBytes: 65_536, maximumLineBytes: 65_536
+        )
+        XCTAssertEqual(batch.events.map(\.model), ["gpt-6.3-astra-priority", "gpt-6.3-astra"])
+        XCTAssertEqual(try parser.parseLatestUsage(in: fileURL, maximumTailBytes: 65_536)?.model, "gpt-6.3-astra")
+    }
+
+    func testThreadTierSurvivesCheckpointUntilClearedAndDoesNotLeakAcrossModels() throws {
+        let fileURL = try makeFixture(lines: [
+            #"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.3-astra","service_tier":"fast"}}}"#
+        ])
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        let parser = CodexTokenEventParser()
+        func parse(_ state: CodexParserState) throws -> CodexParseBatch {
+            try parser.parseIncrementalUsage(in: fileURL, sessionIdentifier: "fixture", initialState: state,
+                                             chunkBytes: 65_536, maximumLineBytes: 65_536)
+        }
+        let saved = try parse(.initial).nextState
+        let context = CodexModelContext(current: saved.currentModel, threadDefault: saved.threadDefaultModel)
+        let restored = CodexModelContext.restore(context.checkpointValue)
+        XCTAssertEqual(restored, context)
+        XCTAssertEqual(restored.threadDefault, "gpt-6.3-astra-fast")
+        XCTAssertEqual(CodexModelContext.restore("gpt-5"), CodexModelContext(current: "gpt-5"))
+        let handle = try FileHandle(forWritingTo: fileURL)
+        try handle.seekToEnd()
+        let lines = [
+            #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+            #"{"timestamp":"2026-12-16T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"output_tokens":0,"total_tokens":10}}}}"#,
+            #"{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
+            #"{"timestamp":"2026-12-16T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":0,"total_tokens":20}}}}"#,
+            #"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.3-astra"}}}"#,
+            #"{"timestamp":"2026-12-16T00:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30,"output_tokens":0,"total_tokens":30}}}}"#
+        ]
+        try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+        try handle.close()
+        let batch = try parse(saved)
+        XCTAssertEqual(batch.events.map(\.model), ["gpt-6.3-astra-fast", "gpt-6.2-sol", "gpt-6.3-astra"])
+        XCTAssertNil(batch.nextState.threadDefaultModel)
+        XCTAssertEqual(try parser.parseLatestUsage(in: fileURL, maximumTailBytes: 65_536)?.model, "gpt-6.3-astra")
+    }
+
+    func testServiceTierIsScopedToTheTurnAndActualUsageWins() throws {
+        let fileURL = try makeFixture(lines: [
+            #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","service_tier":"priority"}}"#,
+            #"{"timestamp":"2026-12-16T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":0,"total_tokens":1000}}}}"#,
+            #"{"timestamp":"2026-12-16T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"service_tier":"default","input_tokens":1000,"output_tokens":0,"total_tokens":1000},"total_token_usage":{"input_tokens":2000,"output_tokens":0,"total_tokens":2000}}}}"#,
+            #"{"timestamp":"2026-12-16T00:00:02Z","type":"event_msg","payload":{"type":"token_count","model":"gpt-6.3-astra","info":{"total_token_usage":{"input_tokens":3000,"output_tokens":0,"total_tokens":3000}}}}"#,
+            #"{"type":"turn_context","payload":{"model":"gpt-6.2-sol","service_tier":"batch"}}"#
+        ])
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        let parser = CodexTokenEventParser()
+        let batch = try parser.parseIncrementalUsage(
+            in: fileURL, sessionIdentifier: "tier", initialState: .initial,
+            chunkBytes: 65_536, maximumLineBytes: 65_536
+        )
+        XCTAssertEqual(batch.events.map(\.model), ["gpt-6.3-astra-priority", "gpt-6.3-astra", "gpt-6.3-astra-priority"])
+        XCTAssertEqual(batch.nextState.currentModel, "gpt-6.2-sol-batch")
+        let latest = try XCTUnwrap(parser.parseLatestUsage(in: fileURL, maximumTailBytes: 65_536))
+        XCTAssertEqual(latest.model, "gpt-6.3-astra-priority")
+        XCTAssertEqual(batch.latestSnapshot?.model, latest.model)
+        let requests = batch.events.map { event in
+            TokenUsageSnapshot(
+                source: "codex", model: event.model, sessionIdentifier: event.sessionIdentifier,
+                inputTokens: event.counters.inputTokens, cachedInputTokens: 0, cacheWriteTokens: 0,
+                outputTokens: 0, reasoningTokens: 0, totalTokens: event.counters.totalTokens,
+                recordedAt: event.occurredAt, accuracy: .exact
+            )
+        }
+        XCTAssertEqual(CostEstimator(catalog: .officialAPI).estimateKnown(for: requests)?.amount.micros, 40_000)
+    }
+
     func testNewModelUsageFlowsIntoPricingWithoutAnIngestionAllowlist() throws {
         try checkAstraUsage(model: "gpt-6.2-astra")
         try checkAstraUsage(model: "gpt-6.3-astra")

@@ -121,9 +121,8 @@ actor GitHubCopilotCLIUsageAdapter: AgentQuotaSource {
             }
 
             for (model, rawMetrics) in metrics {
-                guard let usage = LocalUsageValue.dictionary(
-                    LocalUsageValue.dictionary(rawMetrics)?["usage"]
-                ) else {
+                guard let metric = LocalUsageValue.dictionary(rawMetrics),
+                      let usage = LocalUsageValue.dictionary(metric["usage"]) else {
                     continue
                 }
                 let totalInput = LocalUsageValue.count(usage["inputTokens"])
@@ -143,7 +142,7 @@ actor GitHubCopilotCLIUsageAdapter: AgentQuotaSource {
                 events.append(LocalUsageEvent(
                     idempotencyKey: "copilot-cli:\(sessionIdentifier):\(offset):\(model)",
                     sessionIdentifier: sessionIdentifier,
-                    model: model,
+                    model: UsagePricing.model(model, from: usage, metric),
                     projectLabel: project,
                     occurredAt: occurredAt,
                     counters: counters,

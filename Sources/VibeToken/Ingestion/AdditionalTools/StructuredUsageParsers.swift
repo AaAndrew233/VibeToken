@@ -57,7 +57,7 @@ extension FileUsageParser {
                 events.append(LocalUsageEvent(
                     idempotencyKey: "amp:\(sessionIdentifier):ledger:\(identity)",
                     sessionIdentifier: sessionIdentifier,
-                    model: LocalUsageValue.string(event["model"]),
+                    model: UsagePricing.model(LocalUsageValue.string(event["model"]), from: usage ?? [:], tokens, event),
                     projectLabel: projectName(LocalUsageValue.string(thread["cwd"])),
                     occurredAt: occurredAt,
                     counters: counters,
@@ -85,7 +85,7 @@ extension FileUsageParser {
             events.append(LocalUsageEvent(
                 idempotencyKey: "amp:\(sessionIdentifier):message:\(index)",
                 sessionIdentifier: sessionIdentifier,
-                model: LocalUsageValue.string(usage["model"]),
+                model: UsagePricing.model(LocalUsageValue.string(usage["model"]), from: usage, message),
                 projectLabel: projectName(LocalUsageValue.string(thread["cwd"])),
                 occurredAt: occurredAt,
                 counters: counters,
@@ -127,7 +127,7 @@ extension FileUsageParser {
         return [LocalUsageEvent(
             idempotencyKey: "droid:\(sessionIdentifier):cumulative",
             sessionIdentifier: sessionIdentifier,
-            model: LocalUsageValue.string(settings["model"]),
+            model: UsagePricing.model(LocalUsageValue.string(settings["model"]), from: tokenUsage),
             projectLabel: slug.split(separator: "-").last.map(String.init),
             occurredAt: occurredAt,
             counters: counters,
@@ -254,7 +254,7 @@ extension FileUsageParser {
             return LocalUsageEvent(
                 idempotencyKey: "kimi-code:\(fileIdentity):\(offset)",
                 sessionIdentifier: sessionIdentifier,
-                model: LocalUsageValue.string(record["model"]),
+                model: UsagePricing.model(LocalUsageValue.string(record["model"]), from: usage, record),
                 projectLabel: project,
                 occurredAt: occurredAt,
                 counters: counters,
@@ -321,7 +321,7 @@ extension FileUsageParser {
             events.append(LocalUsageEvent(
                 idempotencyKey: "kimi-code:legacy:\(identity)",
                 sessionIdentifier: sessionIdentifier,
-                model: currentModel,
+                model: UsagePricing.model(currentModel, from: usage, payload),
                 projectLabel: project,
                 occurredAt: occurredAt,
                 counters: counters,

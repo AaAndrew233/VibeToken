@@ -33,15 +33,7 @@ struct PricingCatalog: Sendable {
         at date: Date,
         context: PricingContext = .short
     ) -> MatchedModelPricing? {
-        var normalizedModel = Self.normalize(rawModel)
-        var tier: String?
-
-        for candidateTier in ["ultrafast", "priority", "fast", "flex", "batch"]
-        where normalizedModel.hasSuffix("-\(candidateTier)") {
-            normalizedModel.removeLast(candidateTier.count + 1)
-            tier = candidateTier
-            break
-        }
+        let (normalizedModel, tier) = Self.splitTier(Self.normalize(rawModel))
 
         let canonicalModel = aliases[normalizedModel] ?? normalizedModel
         guard let rule = rules[canonicalModel]?.first(where: { rule in
@@ -75,8 +67,23 @@ struct PricingCatalog: Sendable {
         )
     }
 
+    // 与采集端共用同一组后缀，保留供应商前缀及模型本身的大小写。
+    static let tierSuffixes = ["ultrafast", "priority", "fast", "flex", "batch", "background-2h", "background-8h"]
+
+    static func splitTier(_ model: String) -> (base: String, tier: String?) {
+        let lowercased = model.lowercased()
+        // 部分线路的完整 ID 就以 -fast 结尾，不是可拆分的服务档位。
+        if openCodeModelIDs.contains(lowercased) { return (model, nil) }
+        if lowercased.hasSuffix("-unpriced") { return (String(model.dropLast("-unpriced".count)), "unpriced") }
+        for tier in tierSuffixes where lowercased.hasSuffix("-\(tier)") {
+            return (String(model.dropLast(tier.count + 1)), tier)
+        }
+        return (model, nil)
+    }
+
     private static func normalize(_ model: String) -> String {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if openCodeModelIDs.contains(trimmed) { return trimmed }
         guard let separator = trimmed.lastIndex(of: "/") else { return trimmed }
         return String(trimmed[trimmed.index(after: separator)...])
     }
@@ -90,12 +97,16 @@ extension PricingCatalog {
     private static let solPromotionEnd = Date(timeIntervalSince1970: 1_795_996_800) // 2026-11-30
 
     static let officialAPI = PricingCatalog(
-        version: "official-api-2026-12-15-v7",
-        verifiedAt: Date(timeIntervalSince1970: 1_797_292_800),
+        version: "official-api-2026-12-16-v8",
+        verifiedAt: Date(timeIntervalSince1970: 1_797_379_200),
         sourceURLs: [
             "https://developers.openai.com/api/docs/pricing/",
+            "https://developers.openai.com/api/docs/guides/background/",
             "https://platform.claude.com/docs/en/about-claude/pricing",
+            "https://platform.claude.com/docs/en/build-with-claude/fast-mode",
             "https://aistudio.google.com/docs/pricing",
+            "https://antigravity.google/docs/cli/headless/",
+            "https://opencode.ai/docs/console/models/",
             "https://docs.grok.com/developers/pricing",
             "https://api-docs.deepseek.com/quick_start/pricing/",
             "https://platform.minimax.io/docs/pricing/overview",
@@ -318,10 +329,12 @@ extension PricingCatalog {
             claudeRule("claude-sonnet-4", rate(3_000_000, 15_000_000, 300_000, 3_750_000)),
             claudeRule("claude-haiku-4-5", rate(1_000_000, 5_000_000, 100_000, 1_250_000)),
             claudeRule("claude-haiku-3-5", rate(800_000, 4_000_000, 80_000, 1_000_000))
-        ] + geminiRules() + additionalTextRules(),
+        ] + geminiRules() + additionalTextRules() + openCodeRules,
         aliases: [
             "gpt-6": "gpt-6-astra",
             "gpt-5.4-2026-03-05": "gpt-5.4",
+            "gpt-5.4-mini-2026-03-17": "gpt-5.4-mini",
+            "gpt-5.4-nano-2026-03-17": "gpt-5.4-nano",
             "gpt-5.5-2026-04-23": "gpt-5.5",
             "gpt-5.6": "gpt-5.6-sol",
             "gpt-5-6": "gpt-5.6-sol",
@@ -337,7 +350,6 @@ extension PricingCatalog {
             "claude-haiku-5.5": "claude-haiku-5-5",
             "claude-opus-5-5-high": "claude-opus-5-5",
             "claude-sonnet-5-5-max": "claude-sonnet-5-5",
-            "gemini-4-neon-xhigh": "gemini-4-neon",
             "claude-opus-4.8": "claude-opus-4-8",
             "claude-opus-4.7": "claude-opus-4-7",
             "claude-opus-4.6": "claude-opus-4-6",
@@ -347,6 +359,7 @@ extension PricingCatalog {
             "claude-sonnet-4.5": "claude-sonnet-4-5",
             "claude-haiku-4.5": "claude-haiku-4-5",
             "claude-haiku-3.5": "claude-haiku-3-5",
+            "claude-3-5-haiku-20241022": "claude-haiku-3-5",
             "claude-opus-4-1-20250805": "claude-opus-4-1",
             "claude-opus-4-20250514": "claude-opus-4",
             "claude-opus-4-5-20251101": "claude-opus-4-5",
@@ -373,8 +386,32 @@ extension PricingCatalog {
             "deepseek-v4.1-flash-1214": "deepseek-flash",
             "deepseek-v4-pro-0813": "deepseek-v4-pro",
             "mistral-large-4-0": "mistral-large-4"
-        ]
+        ].merging(antigravityAliases(), uniquingKeysWith: { existing, _ in existing })
     )
+
+    // 仅映射已确认的模型与推理强度组合。Orchestrator 不是实际计费模型。
+    private static func antigravityAliases() -> [String: String] {
+        let models = [
+            "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+            "gemini-4-carbon": ["low", "medium", "high"],
+            "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+            "gemini-4-argon": ["medium", "high"],
+            "gemini-3.8-flash": ["medium", "high"],
+            "gemini-3.7-flash": ["medium", "high"],
+            "gemini-3.6-flash": ["medium", "high"]
+        ]
+        var aliases: [String: String] = [:]
+        for (slug, efforts) in models {
+            let canonical = slug.replacingOccurrences(of: ".", with: "-")
+            let display = slug.replacingOccurrences(of: "-", with: " ")
+            aliases[display] = canonical
+            for effort in efforts {
+                aliases["\(slug)-\(effort)"] = canonical
+                aliases["\(display) (\(effort))"] = canonical
+            }
+        }
+        return aliases
+    }
 
     static func rule(
         _ model: String,
@@ -450,14 +487,20 @@ extension PricingCatalog {
         effectiveFrom: Date? = nil,
         effectiveUntil: Date? = nil
     ) -> ModelPricingRule {
-        let tiers: [String: TokenPriceRate?] = [
+        var tiers: [String: TokenPriceRate?] = [
             "batch": batchShort ?? flexShort, "flex": flexShort,
             "fast": fastShort, "priority": fastShort, "ultrafast": ultrafastShort
         ]
-        let longTiers: [String: TokenPriceRate?] = [
+        var longTiers: [String: TokenPriceRate?] = [
             "batch": batchLong ?? flexLong, "flex": flexLong,
             "fast": fastLong, "priority": fastLong, "ultrafast": ultrafastLong
         ]
+        if ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"].contains(model) {
+            for (window, percent) in [("background-2h", Int64(70)), ("background-8h", Int64(60))] {
+                tiers[window] = standardShort.scaled(by: percent, over: 100)
+                longTiers[window] = standardLong.scaled(by: percent, over: 100)
+            }
+        }
         return ModelPricingRule(
             canonicalModel: model,
             standardRate: standardShort,

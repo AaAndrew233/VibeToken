@@ -138,17 +138,19 @@ Connect your own Sub2API service with an administrator account under **Relay Cap
 
 ## What the cost means
 
-**Estimated cost is the API equivalent of recorded usage, not your subscription bill.** VibeToken prices input, cache reads and writes, output and reasoning separately. Unpriced models still count toward tokens. If pricing is partial or unavailable, the app says so. After a catalog update, refresh to reprice existing records without importing logs again.
+**Estimated cost is the API equivalent of recorded usage, not your subscription bill.** VibeToken prices input, cache reads and writes, output and reasoning separately. Unpriced models still count toward tokens. If pricing is partial or unavailable, the app says so. Refresh applies new prices and aliases to existing records. Missing tiers, routes or token details require reprocessing source records that contain them.
 
 <details>
 <summary><strong>Models, context thresholds and limits of the estimate</strong></summary>
 
-As of December 15, 2026, the [main catalog](Sources/VibeToken/Domain/PricingCatalog.swift) includes text rates for GPT-6.3 Astra, Claude 5.5, Fable / Mythos, Gemini 4 and earlier models. The [extended catalog](Sources/VibeToken/Domain/AdditionalTextPricing.swift) covers selected Grok, DeepSeek, MiniMax, Kimi, MiMo, Qwen, GLM, Mistral, Amazon Ergo and Meta Muse models. The main catalog lists the pricing sources for each provider.
+As of December 16, 2026, the [main catalog](Sources/VibeToken/Domain/PricingCatalog.swift) includes text rates for GPT-6.3 Astra, Claude 5.5, Fable / Mythos, Gemini 4 and earlier models. The [extended catalog](Sources/VibeToken/Domain/AdditionalTextPricing.swift) covers selected Grok, DeepSeek, MiniMax, Kimi, MiMo, Qwen, GLM, Mistral, Amazon Ergo and Meta Muse models and OpenCode Console routes. The main catalog lists the pricing sources for each provider.
 
-- **Rate changes.** Overview and trends apply documented price changes, promotions and redirects by request time, keeping the original model name. Date-only changes use midnight UTC. DeepSeek time-of-day rates start at 16:00 UTC on August 16, 2026. The holiday calendar runs through 2027. Potential peak hours outside that calendar stay unpriced.
+- **Rate changes.** Overview and trends separate service tiers and apply documented price changes, promotions and redirects by request time. Date-only changes use midnight UTC. DeepSeek time-of-day rates start at 16:00 UTC on August 16, 2026. The holiday calendar runs through 2027. Potential peak hours outside that calendar stay unpriced.
 - **Context length.** Thresholds apply to each prompt, including cache reads and writes. Long rates start above 100,000 tokens for Haiku 5.5, at 200,000 for Grok 4 models, above 200,000 for Gemini 3.1 Pro Preview, above 272,000 for GPT-6 models and above 512,000 for MiniMax M3.
 - **Cache writes.** Each token counts once. When the logs report durations, Codex distinguishes 30-minute and 12-hour writes, and Claude Code distinguishes 5-minute and 1-hour writes. Older records or logs without durations use the shorter rate. Refresh cannot recover missing details.
-- **Service tiers.** For example, GPT-6.3 Astra supports Standard, Fast (including `-priority`) and Batch. Flex and Ultrafast stay unpriced. A standalone Codex `service_tier` field does not automatically change the model suffix.
+- **Service tiers.** Codex uses the reported `service_tier` first, then the turn or same-model thread setting. Claude’s `speed` is distinct from Priority. Only eligible background requests explicitly marked Standard get 2-hour or 8-hour discounts. Unsupported tiers stay unpriced.
+- **Gemini and Antigravity.** Gemini CLI counts visible output, thinking and tool input once each. Antigravity exports prefer the response model. Known reasoning levels do not imply faster service, and Auto alone cannot identify a model.
+- **OpenCode Console.** Route-specific prices apply only to matching `opencode` routes. Muse Ember 1.0 uses the long rate above 200,000 input tokens per request. The base DeepSeek V4.1 Flash route uses the promotional rate at verification; no end date was announced.
 
 Scheduled changes take effect automatically. VibeToken does not fetch prices online, so new models still require a catalog update. Where price history is incomplete, estimates use the available rates. They exclude cache storage duration, regional surcharges, free allowances, negotiated discounts, taxes and tool calls. Check your relay provider’s bill for actual charges.
 

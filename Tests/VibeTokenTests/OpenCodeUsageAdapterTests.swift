@@ -4,6 +4,28 @@ import XCTest
 @testable import VibeToken
 
 final class OpenCodeUsageAdapterTests: XCTestCase {
+    func testConsoleProviderIsRequiredForRoutePricesAndCacheWritesCountOnce() throws {
+        func event(_ provider: String, _ model: String, _ tier: String) throws -> LocalUsageEvent {
+            let record = #"{"time":{"created":1797379200000},"providerID":"\#(provider)","modelID":"\#(model)","service_tier":"\#(tier)","tokens":{"input":10,"output":5,"cache":{"read":4,"write":3}}}"#
+            return try XCTUnwrap(OpenCodeUsageAdapter.event(
+                fromJSONData: Data(record.utf8), fallbackSessionIdentifier: "test", fallbackMessageIdentifier: nil
+            ))
+        }
+        let console = try event("opencode", "qwen3.8-flash", "standard")
+        let other = try event("other", "qwen3.8-flash", "standard")
+        XCTAssertEqual(console.model, "opencode/qwen3.8-flash")
+        XCTAssertEqual(console.counters.totalTokens, 22)
+        XCTAssertEqual(console.counters.cacheWriteTokens, 3)
+        XCTAssertEqual(console.counters.cachedInputTokens, 4)
+        XCTAssertEqual(other.model, "qwen3.8-flash")
+        XCTAssertEqual(try event("opencode", "gpt-6.3-astra", "priority").model, "gpt-6.3-astra-priority")
+        XCTAssertEqual(try event("opencode", "deepseek-v4.1-flash-fast", "default").model,
+                       "opencode/deepseek-v4.1-flash-fast")
+        let ambiguous = try event("opencode", "deepseek-v4.1-flash", "fast")
+        XCTAssertNil(PricingCatalog.officialAPI.match(model: try XCTUnwrap(ambiguous.model), at: ambiguous.occurredAt))
+        XCTAssertEqual(try event("opencode", "qwen3.8-flash", "priority").idempotencyKey, console.idempotencyKey)
+    }
+
     func testReadsSQLiteInPagesAndPicksUpNewRowsWithoutChangingSourceData() async throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

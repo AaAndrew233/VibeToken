@@ -21,6 +21,8 @@ struct CodexTokenEventParser: Sendable {
     private static let tokenCountMarker = Data("\"token_count\"".utf8)
     private static let turnContextMarker = Data("\"turn_context\"".utf8)
     private static let sessionMetaMarker = Data("\"session_meta\"".utf8)
+    private static let threadSettingsMarker = Data("\"thread_settings_applied\"".utf8)
+    private static let modelMarker = Data("\"model\"".utf8)
 
     private struct Envelope: Decodable {
         let timestamp: String?
@@ -100,35 +102,28 @@ struct CodexTokenEventParser: Sendable {
         }
 
         let decoder = JSONDecoder()
-        let timestampParser = TimestampParser()
-        var latestUsage: (RawUsage, Date?)?
-        var model: String?
-        for line in lines.reversed() {
-            guard Self.isUsageOrModelLine(line),
-                  let envelope = try? decoder.decode(Envelope.self, from: Data(line)) else {
-                continue
+        // 倒序定位最后一条有效用量。后面尚未产生用量的轮次不能改变这次计费。
+        for index in lines.indices.reversed() {
+            let line = lines[index]
+            guard line.range(of: Self.tokenCountMarker) != nil,
+                  let envelope = try? decoder.decode(Envelope.self, from: line),
+                  envelope.type == "event_msg", envelope.payload?.type == "token_count",
+                  let usage = envelope.payload?.info?.totalTokenUsage else { continue }
+            var context = CodexModelContext()
+            for previous in lines[..<index] {
+                guard Self.isModelLine(previous) || (context.current == nil && previous.range(of: Self.modelMarker) != nil
+                    && previous.range(of: Self.tokenCountMarker) != nil) else { continue }
+                guard let earlier = try? decoder.decode(Envelope.self, from: previous) else { continue }
+                Self.updateContext(&context, envelope: earlier, line: previous)
             }
-            if model == nil, let candidate = envelope.payload?.model, !candidate.isEmpty {
-                model = candidate
-            }
-            if latestUsage == nil,
-               envelope.type == "event_msg",
-               envelope.payload?.type == "token_count",
-               let usage = envelope.payload?.info?.totalTokenUsage {
-                latestUsage = (usage, timestampParser.parse(envelope.timestamp))
-            }
-            if latestUsage != nil, model != nil {
-                break
-            }
+            return Self.snapshot(
+                counters: Self.normalize(usage),
+                model: Self.eventModel(Self.payload(from: line), context: context.current),
+                sessionIdentifier: Self.sessionIdentifier(for: fileURL),
+                recordedAt: TimestampParser().parse(envelope.timestamp) ?? Date()
+            )
         }
-
-        guard let (usage, timestamp) = latestUsage else { return nil }
-        return Self.snapshot(
-            counters: Self.normalize(usage),
-            model: model,
-            sessionIdentifier: Self.sessionIdentifier(for: fileURL),
-            recordedAt: timestamp ?? Date()
-        )
+        return nil
     }
 
     func parseIncrementalUsage(
@@ -146,7 +141,7 @@ struct CodexTokenEventParser: Sendable {
         let timestampParser = TimestampParser()
         let chunkSize = max(64 * 1_024, chunkBytes)
         let lineLimit = max(64 * 1_024, maximumLineBytes)
-        var model = initialState.currentModel
+        var context = CodexModelContext(current: initialState.currentModel, threadDefault: initialState.threadDefaultModel)
         var cumulative = initialState.lastCumulative
         var rawCumulativeTotal = initialState.lastRawCumulativeTotal
         var rawTokenCount = initialState.rawTokenCount
@@ -174,7 +169,7 @@ struct CodexTokenEventParser: Sendable {
                             decoder: decoder,
                             timestampParser: timestampParser,
                             sessionIdentifier: sessionIdentifier,
-                            model: &model,
+                            context: &context,
                             cumulative: &cumulative,
                             rawCumulativeTotal: &rawCumulativeTotal,
                             rawTokenCount: &rawTokenCount,
@@ -210,7 +205,8 @@ struct CodexTokenEventParser: Sendable {
             events: events,
             nextState: CodexParserState(
                 byteOffset: committedOffset,
-                currentModel: model,
+                currentModel: context.current,
+                threadDefaultModel: context.threadDefault,
                 lastCumulative: cumulative,
                 lastRawCumulativeTotal: rawCumulativeTotal,
                 rawTokenCount: rawTokenCount
@@ -244,7 +240,7 @@ struct CodexTokenEventParser: Sendable {
         decoder: JSONDecoder,
         timestampParser: TimestampParser,
         sessionIdentifier: String,
-        model: inout String?,
+        context: inout CodexModelContext,
         cumulative: inout TokenUsageCounters?,
         rawCumulativeTotal: inout Int64?,
         rawTokenCount: inout Int64,
@@ -253,14 +249,12 @@ struct CodexTokenEventParser: Sendable {
         rawTokenRecords: inout [CodexRawTokenRecord],
         sessionMetadata: inout CodexSessionMetadata?
     ) {
-        guard !line.isEmpty, Self.isUsageOrModelLine(line),
+        guard !line.isEmpty, line.range(of: Self.tokenCountMarker) != nil || Self.isModelLine(line),
               let envelope = try? decoder.decode(Envelope.self, from: line) else {
             return
         }
 
-        if let candidate = envelope.payload?.model, !candidate.isEmpty {
-            model = candidate
-        }
+        Self.updateContext(&context, envelope: envelope, line: line)
         if envelope.type == "session_meta", sessionMetadata == nil {
             sessionMetadata = Self.sessionMetadata(
                 from: line,
@@ -274,7 +268,8 @@ struct CodexTokenEventParser: Sendable {
 
         rawTokenCount = Self.saturatingAdd(rawTokenCount, 1)
         let occurredAt = timestampParser.parse(envelope.timestamp)
-        let replayFingerprint = Self.replayFingerprint(from: line)
+        let payload = Self.payload(from: line)
+        let replayFingerprint = Self.replayFingerprint(from: payload)
         if let replayFingerprint {
             rawTokenRecords.append(CodexRawTokenRecord(
                 rawTokenOrdinal: rawTokenCount,
@@ -303,9 +298,10 @@ struct CodexTokenEventParser: Sendable {
         }
         cumulative = normalizedCumulative
         rawCumulativeTotal = rawCumulative.totalTokens
+        let eventModel = Self.eventModel(payload, context: context.current)
         latestSnapshot = Self.snapshot(
             counters: normalizedCumulative,
-            model: model,
+            model: eventModel,
             sessionIdentifier: sessionIdentifier,
             recordedAt: occurredAt
         )
@@ -318,7 +314,7 @@ struct CodexTokenEventParser: Sendable {
                 cumulative: normalizedCumulative
             ),
             sessionIdentifier: sessionIdentifier,
-            model: model,
+            model: eventModel,
             occurredAt: occurredAt,
             counters: delta,
             rawTokenOrdinal: rawTokenCount,
@@ -359,10 +355,40 @@ struct CodexTokenEventParser: Sendable {
         )
     }
 
-    private static func replayFingerprint(from line: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              let payload = object["payload"],
-              JSONSerialization.isValidJSONObject(payload),
+    private static func payload(from line: Data) -> [String: Any] {
+        let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+        return LocalUsageValue.dictionary(object?["payload"]) ?? [:]
+    }
+
+    private static func updateContext(_ context: inout CodexModelContext, envelope: Envelope, line: Data) {
+        if envelope.type == "event_msg", envelope.payload?.type == "thread_settings_applied" {
+            guard let settings = LocalUsageValue.dictionary(payload(from: line)["thread_settings"]),
+                  let model = nonEmptyString(settings["model"]) else { return }
+            context.current = UsagePricing.model(model, from: settings)
+            context.threadDefault = context.current == model ? nil : context.current
+        } else if envelope.type == "turn_context" || envelope.type == "session_meta" {
+            if envelope.type == "session_meta" { context = CodexModelContext() }
+            guard let model = nonEmptyString(envelope.payload?.model) else { return }
+            let inherited = context.threadDefault.flatMap { PricingCatalog.splitTier($0).base == model ? $0 : nil }
+            context.current = UsagePricing.model(inherited ?? model, from: payload(from: line))
+        } else if context.current == nil, envelope.type == "event_msg", envelope.payload?.type == "token_count" {
+            // 旧版记录可能仅在首条用量中标出模型名，不继承本次请求的独立档位。
+            context.current = nonEmptyString(envelope.payload?.model)
+        }
+    }
+
+    private static func eventModel(_ payload: [String: Any], context: String?) -> String? {
+        let info = LocalUsageValue.dictionary(payload["info"]) ?? [:]
+        let last = LocalUsageValue.dictionary(info["last_token_usage"]) ?? [:]
+        let total = LocalUsageValue.dictionary(info["total_token_usage"]) ?? [:]
+        let reported = nonEmptyString(last["model"]) ?? nonEmptyString(info["model"]) ?? nonEmptyString(payload["model"])
+        let sameModel = context.map { PricingCatalog.splitTier($0).base == reported } ?? false
+        // 仅本次响应覆盖 turn_context，不让一次降级影响下一条请求或续读检查点。
+        return UsagePricing.model(sameModel ? context : (reported ?? context), from: last, info, payload, total)
+    }
+
+    private static func replayFingerprint(from payload: [String: Any]) -> String? {
+        guard !payload.isEmpty, JSONSerialization.isValidJSONObject(payload),
               let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
             return nil
         }
@@ -424,11 +450,10 @@ struct CodexTokenEventParser: Sendable {
         )
     }
 
-    private static func isUsageOrModelLine<T: DataProtocol>(_ line: T) -> Bool {
-        let data = Data(line)
-        return data.range(of: tokenCountMarker) != nil
-            || data.range(of: turnContextMarker) != nil
+    private static func isModelLine(_ data: Data) -> Bool {
+        data.range(of: turnContextMarker) != nil
             || data.range(of: sessionMetaMarker) != nil
+            || data.range(of: threadSettingsMarker) != nil
     }
 
     private static func eventIdentifier(

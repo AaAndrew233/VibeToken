@@ -139,6 +139,7 @@ final class UsageRepositoryTests: XCTestCase {
         }
         let thresholds: [(String, Int64)] = [
             ("google/gemini-3.1-pro-preview-customtools-batch", 200_000),
+            ("opencode/muse-ember-1.0", 200_000),
             ("xai/grok-4.7", 199_999), ("MiniMax/MiniMax-M3-priority", 512_000)
         ]
         let examples = thresholds.flatMap { name, lastShort in

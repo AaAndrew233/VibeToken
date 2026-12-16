@@ -99,9 +99,28 @@ struct CodexSessionMetadata: Equatable, Sendable {
     let isSubagent: Bool
 }
 
+/// 线程默认档位可以跨轮次延续，单次请求的实际档位不进入检查点。
+struct CodexModelContext: Codable, Equatable, Sendable {
+    var current: String?
+    var threadDefault: String?
+
+    // 无线程档位时沿用原来的纯模型名格式，旧检查点直接兼容。
+    var checkpointValue: String? {
+        guard threadDefault != nil, let data = try? JSONEncoder().encode(self) else { return current }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func restore(_ value: String?) -> Self {
+        if let value, value.hasPrefix("{"),
+           let context = try? JSONDecoder().decode(Self.self, from: Data(value.utf8)) { return context }
+        return Self(current: value)
+    }
+}
+
 struct CodexParserState: Equatable, Sendable {
     let byteOffset: UInt64
     let currentModel: String?
+    let threadDefaultModel: String?
     let lastCumulative: TokenUsageCounters?
     let lastRawCumulativeTotal: Int64?
     let rawTokenCount: Int64
@@ -109,12 +128,14 @@ struct CodexParserState: Equatable, Sendable {
     init(
         byteOffset: UInt64,
         currentModel: String?,
+        threadDefaultModel: String? = nil,
         lastCumulative: TokenUsageCounters?,
         lastRawCumulativeTotal: Int64? = nil,
         rawTokenCount: Int64 = 0
     ) {
         self.byteOffset = byteOffset
         self.currentModel = currentModel
+        self.threadDefaultModel = threadDefaultModel
         self.lastCumulative = lastCumulative
         self.lastRawCumulativeTotal = lastRawCumulativeTotal
         self.rawTokenCount = rawTokenCount

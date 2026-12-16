@@ -138,17 +138,19 @@ VibeToken 可以统计 **22 种编程工具**的用量。只有能提供额度�
 
 ## 如何理解费用
 
-**预估费用是同等用量按 API 价格折算的金额，不是订阅账单。** 应用会分开核算输入、缓存读写、输出与推理。未匹配价格的模型仍统计 Token，并提示费用覆盖不完整或暂无定价。更新内置价格表后，刷新即可重新估算已有记录，无需重新导入。
+**预估费用是同等用量按 API 价格折算的金额，不是订阅账单。** 应用会分开核算输入、缓存读写、输出与推理。未匹配价格的模型仍统计 Token，并提示费用覆盖不完整或暂无定价。更新价格或别名后，刷新即可按已有字段重新估算。旧记录缺失的档位、线路和 Token 明细不能靠刷新补回，需从包含这些信息的原始记录重新采集。
 
 <details>
 <summary><strong>模型、上下文分档和估算边界</strong></summary>
 
-截至 2026 年 12 月 15 日，[主价格表](Sources/VibeToken/Domain/PricingCatalog.swift)收录了 GPT-6.3 Astra、Claude 5.5、Fable / Mythos、Gemini 4 等文本模型。[扩展价格表](Sources/VibeToken/Domain/AdditionalTextPricing.swift)还覆盖部分 Grok、DeepSeek、MiniMax、Kimi、MiMo、Qwen、GLM、Mistral、Amazon Ergo 和 Meta Muse 模型。各厂商的价格来源列在主表中。
+截至 2026 年 12 月 16 日，[主价格表](Sources/VibeToken/Domain/PricingCatalog.swift)收录了 GPT-6.3 Astra、Claude 5.5、Fable / Mythos、Gemini 4 等文本模型。[扩展价格表](Sources/VibeToken/Domain/AdditionalTextPricing.swift)还覆盖部分 Grok、DeepSeek、MiniMax、Kimi、MiMo、Qwen、GLM、Mistral、Amazon Ergo、Meta Muse 模型和 OpenCode Console 线路。各厂商的价格来源列在主表中。
 
-- **调价前后分开算。** 总览和趋势按请求发生时间应用已收录的调价、优惠和模型重定向规则，保留日志中的原模型名。只公布日期时按 UTC 零点切换。DeepSeek 分时价从 2026 年 8 月 16 日 16:00 UTC 起生效，节假日表覆盖到 2027 年底；无法确认是否为节假日的高峰时段不报价。
+- **调价前后分开算。** 总览和趋势按请求发生时间应用已收录的调价、优惠和模型重定向规则，分开统计不同计费档位。只公布日期时按 UTC 零点切换。DeepSeek 分时价从 2026 年 8 月 16 日 16:00 UTC 起生效，节假日表覆盖到 2027 年底；无法确认是否为节假日的高峰时段不报价。
 - **长上下文按单次请求判断。** 输入包括缓存读写。Haiku 5.5 超过 100,000、Grok 4 系列达到 200,000、Gemini 3.1 Pro Preview 超过 200,000、GPT-6 系列超过 272,000、MiniMax M3 超过 512,000 Token 时进入长上下文档。
 - **缓存写入不重复计数。** 有时长明细时，Codex 区分 30 分钟和 12 小时，Claude Code 区分 5 分钟和 1 小时。旧记录或日志缺少时长时按短时估算，刷新无法还原缺失的明细。
-- **只匹配已知档位。** 例如 GPT-6.3 Astra 支持 Standard、Fast（含 `-priority`）和 Batch，不对 Flex 或 Ultrafast 猜价。Codex 单独上报的 `service_tier` 不会自动转成模型后缀。
+- **只匹配已知档位。** Codex 优先使用本次请求上报的 `service_tier`，没有时才参考本轮或同模型的线程设置。Claude 的 `speed` 与 Priority 分开识别。仅符合条件且明确为 Standard 的后台请求应用 2 小时或 8 小时折扣。没有对应报价的档位不套用标准价。
+- **Gemini 与 Antigravity。** Gemini CLI 的可见输出、思考和工具输入分别计入一次。Antigravity 导出记录优先使用实际响应模型；已确认的推理强度别名不等于加速档位，单凭 Auto 不推测上游模型。
+- **OpenCode Console。** 仅明确标记为 `opencode` 的对应线路使用专属价。Muse Ember 1.0 单次输入超过 200,000 Token 时按长上下文计费。DeepSeek V4.1 Flash 普通线路使用核价时的促销价，截止日期未公布。
 
 内置规则到期自动切换，不联网拉取新价格。新模型仍需更新价格表。历史价格不完整时按收录价估算；不含缓存存储时长、区域加价、免费额度、个别折扣、税费和工具调用费。中转服务的实际扣费以服务商账单为准。
 

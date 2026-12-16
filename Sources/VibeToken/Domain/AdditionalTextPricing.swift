@@ -25,6 +25,28 @@ enum DeepSeekPricing {
 }
 
 extension PricingCatalog {
+    // OpenCode Console 的公开线路，不是上游厂商的通用别名。V4.1 Flash 采用核价日的促销价，未公布截止日。
+    static let openCodeRules = [
+        rule("opencode/gpt-5.3-codex-spark", 1_750_000, 14_000_000, 175_000),
+        rule("opencode/grok-build-0.1", 1_000_000, 2_000_000, 200_000),
+        rule("opencode/muse-ember-1.0", 100_000, 500_000, 4_000,
+             longContextRate: rate(300_000, 1_500_000, 12_000)),
+        rule("opencode/qwen3.8-omni-flash", 113_000, 382_000, 14_000, cacheWriteInput: 113_000),
+        rule("opencode/qwen3.8-max", 2_000_000, 6_000_000, 250_000, cacheWriteInput: 2_500_000),
+        rule("opencode/qwen3.8-flash", 150_000, 470_000, 16_000, cacheWriteInput: 200_000),
+        rule("opencode/qwen3.6-plus", 500_000, 3_000_000, 50_000, cacheWriteInput: 625_000),
+        rule("opencode/qwen3.5-plus", 200_000, 1_200_000, 20_000, cacheWriteInput: 250_000),
+        rule("opencode/deepseek-v4.1-flash-ultra-fast", 1_200_000, 4_800_000, 24_000),
+        rule("opencode/deepseek-v4.1-flash-fast", 600_000, 2_400_000, 12_000),
+        rule("opencode/deepseek-v4.1-flash", 120_000, 480_000, 2_400),
+        rule("opencode/minimax-m2.7", 300_000, 1_200_000, 60_000),
+        rule("opencode/minimax-m2.5", 300_000, 1_200_000, 60_000),
+        rule("opencode/kimi-k2.5", 600_000, 3_000_000, 100_000),
+        rule("opencode/kimi-k2.6", 950_000, 4_000_000, 160_000),
+        rule("opencode/amazon-ergo-1.0", 1_100_000, 3_300_000, 33_000, cacheWriteInput: 1_375_000)
+    ]
+    static let openCodeModelIDs = Set(openCodeRules.map(\.canonicalModel))
+
     // 与主表统一：每百万文本 Token 的微美元，顺序为输入、输出、缓存命中、缓存写入。
     static func additionalTextRules() -> [ModelPricingRule] {
         let deepSeekStart = Date(timeIntervalSince1970: 1_786_896_000) // 2026-08-16 16:00 UTC

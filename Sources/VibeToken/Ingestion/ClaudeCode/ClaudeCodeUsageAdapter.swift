@@ -158,7 +158,7 @@ actor ClaudeCodeUsageAdapter: AgentQuotaSource {
             entries.append(ParsedEntry(
                 uuid: LocalUsageValue.string(record["uuid"]),
                 lineOffset: lineOffset,
-                model: model,
+                model: UsagePricing.model(model, from: usage, message) ?? model,
                 occurredAt: occurredAt,
                 inputTokens: input,
                 cachedInputTokens: cached,

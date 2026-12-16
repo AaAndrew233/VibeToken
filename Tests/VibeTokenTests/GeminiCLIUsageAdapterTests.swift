@@ -3,6 +3,54 @@ import XCTest
 @testable import VibeToken
 
 final class GeminiCLIUsageAdapterTests: XCTestCase {
+    func testGeminiUsesResponseModelAndServiceTier() throws {
+        let model = try XCTUnwrap(GeminiCLIUsageAdapter.pricingModel(from: [
+            "model": "auto", "modelVersion": "gemini-4-carbon", "serviceTier": "standard",
+            "usageMetadata": ["serviceTier": "SERVICE_TIER_PRIORITY"]
+        ]))
+        XCTAssertEqual(model, "gemini-4-carbon-priority")
+        XCTAssertEqual(PricingCatalog.officialAPI.match(model: model, at: Date(timeIntervalSince1970: 1_797_379_200))?
+            .rate.inputMicrosPerMillion, 7_200_000)
+        XCTAssertEqual(GeminiCLIUsageAdapter.pricingModel(from: [
+            "model": "gemini-4-hydrogen", "tokens": ["serviceTier": "flex"]
+        ]), "gemini-4-hydrogen-flex")
+        XCTAssertNil(GeminiCLIUsageAdapter.pricingModel(from: ["serviceTier": "priority"]))
+    }
+
+    func testGeminiCountsCandidatesThoughtsAndToolInputOnce() throws {
+        let cases: [[String: Any]] = [
+            ["tokens": ["input": 80, "cached": 20, "output": 30, "thoughts": 5, "tool": 7, "total": 122]],
+            ["tokens": ["input": 80, "cached": 20, "output": 30],
+             "usageMetadata": ["thoughtsTokenCount": 5, "toolUsePromptTokenCount": 7, "candidatesTokenCount": 30]],
+            ["usageMetadata": ["promptTokenCount": 80, "cachedContentTokenCount": 20, "input_tokens": 80,
+                               "candidatesTokenCount": 30, "output_tokens": 30, "thoughtsTokenCount": 5,
+                               "toolUsePromptTokenCount": 7, "totalTokenCount": 122]]
+        ]
+        for message in cases {
+            let counts = try XCTUnwrap(GeminiCLIUsageAdapter.counters(from: message))
+            XCTAssertEqual(counts.inputTokens, 67)
+            XCTAssertEqual(counts.cachedInputTokens, 20)
+            XCTAssertEqual(counts.outputTokens, 30)
+            XCTAssertEqual(counts.reasoningTokens, 5)
+            XCTAssertEqual(counts.totalTokens, 122)
+        }
+        let native = try XCTUnwrap(GeminiCLIUsageAdapter.counters(from: [
+            "usageMetadata": ["promptTokenCount": 80, "cachedContentTokenCount": 20,
+                              "candidatesTokenCount": 30, "thoughtsTokenCount": 5]
+        ]))
+        XCTAssertEqual(native.totalTokens, 115)
+        let zero = try XCTUnwrap(GeminiCLIUsageAdapter.counters(from: [
+            "usageMetadata": ["promptTokenCount": 0, "input_tokens": 100, "candidatesTokenCount": 0,
+                              "output_tokens": 100, "thoughtsTokenCount": 5]
+        ]))
+        XCTAssertEqual(zero.totalTokens, 5)
+        let legacy = try XCTUnwrap(GeminiCLIUsageAdapter.counters(from: [
+            "usage": ["input_tokens": 80, "output_tokens": 35, "thoughtsTokenCount": 5]
+        ]))
+        XCTAssertEqual(legacy.totalTokens, 115)
+        XCTAssertEqual(legacy.outputTokens, 30)
+    }
+
     func testParsesCurrentJSONLAndNestedSubagentWithExclusiveTokenCategories() async throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -45,9 +93,9 @@ final class GeminiCLIUsageAdapterTests: XCTestCase {
         )
         XCTAssertEqual(aggregate.snapshot?.inputTokens, 150)
         XCTAssertEqual(aggregate.snapshot?.cachedInputTokens, 50)
-        XCTAssertEqual(aggregate.snapshot?.outputTokens, 80)
+        XCTAssertEqual(aggregate.snapshot?.outputTokens, 100)
         XCTAssertEqual(aggregate.snapshot?.reasoningTokens, 20)
-        XCTAssertEqual(aggregate.snapshot?.totalTokens, 300)
+        XCTAssertEqual(aggregate.snapshot?.totalTokens, 320)
         XCTAssertEqual(aggregate.sessionCount, 2)
     }
 
@@ -85,8 +133,8 @@ final class GeminiCLIUsageAdapterTests: XCTestCase {
 
         XCTAssertEqual(aggregate.snapshot?.inputTokens, 60)
         XCTAssertEqual(aggregate.snapshot?.cachedInputTokens, 20)
-        XCTAssertEqual(aggregate.snapshot?.outputTokens, 25)
+        XCTAssertEqual(aggregate.snapshot?.outputTokens, 30)
         XCTAssertEqual(aggregate.snapshot?.reasoningTokens, 5)
-        XCTAssertEqual(aggregate.snapshot?.totalTokens, 110)
+        XCTAssertEqual(aggregate.snapshot?.totalTokens, 115)
     }
 }

@@ -33,14 +33,13 @@ extension FileUsageParser {
             }
             if let modelUsage = LocalUsageValue.dictionary(usage["modelUsage"]), !modelUsage.isEmpty {
                 for model in modelUsage.keys.sorted() {
-                    let counters = grokCounters(
-                        LocalUsageValue.dictionary(modelUsage[model]) ?? usage
-                    )
+                    let detail = LocalUsageValue.dictionary(modelUsage[model]) ?? usage
+                    let counters = grokCounters(detail)
                     guard counters.totalTokens > 0 else { continue }
                     events.append(LocalUsageEvent(
                         idempotencyKey: "grok:\(sessionIdentifier):\(offset):\(model)",
                         sessionIdentifier: sessionIdentifier,
-                        model: model,
+                        model: UsagePricing.model(model, from: detail, usage, update),
                         projectLabel: project,
                         occurredAt: occurredAt,
                         counters: counters,
@@ -53,7 +52,7 @@ extension FileUsageParser {
                 events.append(LocalUsageEvent(
                     idempotencyKey: "grok:\(sessionIdentifier):\(offset):\(fallbackModel)",
                     sessionIdentifier: sessionIdentifier,
-                    model: fallbackModel,
+                    model: UsagePricing.model(fallbackModel, from: usage, update),
                     projectLabel: project,
                     occurredAt: occurredAt,
                     counters: counters,
@@ -108,8 +107,10 @@ extension FileUsageParser {
             return LocalUsageEvent(
                 idempotencyKey: "openclaw:\(sessionIdentifier):\(identity)",
                 sessionIdentifier: sessionIdentifier,
-                model: LocalUsageValue.string(message["model"])
-                    ?? LocalUsageValue.string(record["model"]),
+                model: UsagePricing.model(
+                    LocalUsageValue.string(message["model"]) ?? LocalUsageValue.string(record["model"]),
+                    from: usage, message, record
+                ),
                 projectLabel: project,
                 occurredAt: occurredAt,
                 counters: counters,
@@ -153,7 +154,7 @@ extension FileUsageParser {
             events.append(LocalUsageEvent(
                 idempotencyKey: "pi-coding-agent:\(identity)",
                 sessionIdentifier: sessionIdentifier,
-                model: LocalUsageValue.string(message["model"]),
+                model: UsagePricing.model(LocalUsageValue.string(message["model"]), from: usage, message),
                 projectLabel: project,
                 occurredAt: occurredAt,
                 counters: counters,
@@ -190,7 +191,7 @@ extension FileUsageParser {
             return LocalUsageEvent(
                 idempotencyKey: "qwen-code:\(identity)",
                 sessionIdentifier: sessionIdentifier,
-                model: LocalUsageValue.string(record["model"]),
+                model: UsagePricing.model(LocalUsageValue.string(record["model"]), from: usage, record),
                 projectLabel: projectName(LocalUsageValue.string(record["cwd"]))
                     ?? qwenProjectFallback(fileURL),
                 occurredAt: occurredAt,

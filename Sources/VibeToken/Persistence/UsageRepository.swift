@@ -40,9 +40,11 @@ struct UsageRepository: Sendable {
                 : nil
 
             let offset: Int64 = row["byte_offset"]
+            let models = CodexModelContext.restore(row["current_model"])
             return CodexParserState(
                 byteOffset: UInt64(max(0, offset)),
-                currentModel: row["current_model"],
+                currentModel: models.current,
+                threadDefaultModel: models.threadDefault,
                 lastCumulative: cumulative,
                 lastRawCumulativeTotal: row["last_raw_cumulative_total"],
                 rawTokenCount: row["raw_token_count"]
@@ -272,7 +274,8 @@ struct UsageRepository: Sendable {
                     canonicalPathHash,
                     Int64(clamping: batch.nextState.byteOffset),
                     Date(),
-                    batch.nextState.currentModel,
+                    CodexModelContext(current: batch.nextState.currentModel,
+                                      threadDefault: batch.nextState.threadDefaultModel).checkpointValue,
                     batch.nextState.lastCumulative != nil,
                     cumulative.inputTokens,
                     cumulative.cachedInputTokens,
@@ -491,6 +494,8 @@ struct UsageRepository: Sendable {
                    OR \(model) GLOB '*/claude-haiku-5-5-batch' THEN 'long'
                  WHEN \(prompt) >= \(PricingContext.grokLongContextMinimumTokens)
                   AND \(model) GLOB '*/grok-4-*' THEN 'long'
+                 WHEN \(prompt) > \(PricingContext.openCodeEmberLongContextThresholdTokens)
+                  AND \(model) = '/opencode/muse-ember-1-0' THEN 'long'
                  WHEN \(prompt) > \(PricingContext.geminiProLongContextThresholdTokens)
                   AND (\(model) GLOB '*/gemini-3-1-pro-preview*'
                    OR \(model) GLOB '*/gemini-2-5-pro*') THEN 'long'

@@ -4,6 +4,39 @@ import XCTest
 @testable import VibeToken
 
 final class AdditionalToolsUsageAdapterTests: XCTestCase {
+    func testTierUsesAntigravityResponseModelBeforeDisplayName() throws {
+        func event(display: String, response: String) throws -> LocalUsageEvent {
+            let usage: [String: Any] = ["inputTokens": 10, "outputTokens": 5, "serviceTier": "priority"]
+            let chat: [String: Any] = [
+                "modelDisplayName": display, "responseModel": response,
+                "chatStartMetadata": ["createdAt": "2026-12-16T01:00:00Z"], "retryInfos": [["usage": usage]]
+            ]
+            return try XCTUnwrap(AntigravityExportParser.events(
+                ["generatorMetadata": [["chatModel": chat]]], cascadeIdentifier: "fixture", historyStart: .distantPast
+            ).first)
+        }
+        let routed = try event(display: "Auto", response: "gemini-4-carbon-high")
+        XCTAssertEqual(routed.model, "gemini-4-carbon-high-priority")
+        XCTAssertEqual(PricingCatalog.officialAPI.match(model: try XCTUnwrap(routed.model), at: routed.occurredAt)?
+            .rate.inputMicrosPerMillion, 7_200_000)
+        let fallback = try event(display: "Gemini 4 Carbon (High)", response: "unknown")
+        XCTAssertEqual(fallback.model, "Gemini 4 Carbon (High)-priority")
+        let unmapped = try event(display: "Gemini 4 Carbon (High)", response: "new-model")
+        XCTAssertNil(PricingCatalog.officialAPI.match(model: try XCTUnwrap(unmapped.model), at: unmapped.occurredAt))
+    }
+
+    func testTierOnGrokModelOverridesTurnTier() throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let url = home.appendingPathComponent("demo/session/updates.jsonl")
+        try write(
+            #"{"timestamp":"2026-12-16T01:00:00Z","params":{"update":{"sessionUpdate":"turn_completed","usage":{"serviceTier":"priority","modelUsage":{"grok-4.7":{"inputTokens":10,"service_tier":"standard"},"grok-4.6":{"inputTokens":15}}}}}}"#,
+            to: url
+        )
+        let events = try FileUsageParser.grokEvents(fileURL: url, configuration: makeTestConfiguration(dataRoot: home))
+        XCTAssertEqual(events.map(\.model), ["grok-4.6-priority", "grok-4.7"])
+    }
+
     func testAllFileToolsParseExactUsageAndRemainIdempotent() async throws {
         let home = try makeTemporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }

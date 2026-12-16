@@ -203,7 +203,7 @@ actor OpenCodeUsageAdapter: UsageSourceAdapter {
         )
     }
 
-    private static func event(
+    static func event(
         fromJSONData data: Data,
         fallbackSessionIdentifier: String,
         fallbackMessageIdentifier: String?
@@ -218,32 +218,34 @@ actor OpenCodeUsageAdapter: UsageSourceAdapter {
         }
         let input = LocalUsageValue.count(tokens["input"])
         let output = LocalUsageValue.count(tokens["output"])
-        let cached = LocalUsageValue.count(
-            LocalUsageValue.dictionary(tokens["cache"])?["read"]
-        )
+        let cache = LocalUsageValue.dictionary(tokens["cache"])
+        let cached = LocalUsageValue.count(cache?["read"])
+        let writes = LocalUsageValue.count(cache?["write"])
         let reasoning = LocalUsageValue.count(tokens["reasoning"])
-        guard input > 0 || output > 0 || cached > 0 || reasoning > 0 else { return nil }
+        guard input > 0 || output > 0 || cached > 0 || writes > 0 || reasoning > 0 else { return nil }
 
         let sessionIdentifier = LocalUsageValue.string(record["sessionID"])
             ?? fallbackSessionIdentifier
-        let model = LocalUsageValue.string(record["modelID"])
-        guard model != nil else { return nil }
+        guard let model = LocalUsageValue.string(record["modelID"]) else { return nil }
+        let qualified = "opencode/" + model.lowercased()
+        let usesConsole = LocalUsageValue.string(record["providerID"])?.lowercased() == "opencode"
+            && PricingCatalog.openCodeModelIDs.contains(qualified)
         let messageIdentifier = LocalUsageValue.string(record["id"])
             ?? fallbackMessageIdentifier
-            ?? StableHash.string("\(sessionIdentifier):\(occurredAt.timeIntervalSince1970):\(model ?? "")")
+            ?? StableHash.string("\(sessionIdentifier):\(occurredAt.timeIntervalSince1970):\(model)")
         let rootPath = LocalUsageValue.string(
             LocalUsageValue.dictionary(record["path"])?["root"]
         )
         return LocalUsageEvent(
             idempotencyKey: "opencode:\(messageIdentifier)",
             sessionIdentifier: sessionIdentifier,
-            model: model,
+            model: UsagePricing.model(usesConsole ? qualified : model, from: tokens, record),
             projectLabel: rootPath.flatMap(lastPathComponent),
             occurredAt: occurredAt,
             counters: LocalUsageValue.counters(
                 input: input,
                 cachedInput: cached,
-                cacheWrite: 0,
+                cacheWrite: writes,
                 output: output,
                 reasoning: reasoning
             ),

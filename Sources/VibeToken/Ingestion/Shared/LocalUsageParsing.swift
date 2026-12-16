@@ -91,7 +91,7 @@ enum LocalUsageValue {
         )
     }
 
-    private static func saturatingAdd(_ left: Int64, _ right: Int64) -> Int64 {
+    static func saturatingAdd(_ left: Int64, _ right: Int64) -> Int64 {
         let (value, overflow) = left.addingReportingOverflow(right)
         return overflow ? Int64.max : value
     }

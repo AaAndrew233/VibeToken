@@ -7,6 +7,7 @@ enum PricingContext: String, Equatable, Sendable {
     static let longContextThresholdTokens: Int64 = 272_000
     static let haiku55LongContextThresholdTokens: Int64 = 100_000
     static let geminiProLongContextThresholdTokens: Int64 = 200_000
+    static let openCodeEmberLongContextThresholdTokens: Int64 = 200_000
     static let grokLongContextMinimumTokens: Int64 = 200_000
     static let miniMaxM3LongContextThresholdTokens: Int64 = 512_000
 }

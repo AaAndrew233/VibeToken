@@ -5,6 +5,109 @@ import XCTest
 final class CostEstimatorTests: XCTestCase {
     private let estimator = CostEstimator(catalog: .officialAPI)
 
+    func testOpenCodeRoutesKeepTheirCatalogAndContextBoundaries() throws {
+        let date = Date(timeIntervalSince1970: 1_797_379_200)
+        let prices: [(String, Int64, Int64, Int64, Int64?)] = [
+            ("deepseek-v4.1-flash", 120_000, 480_000, 2_400, nil),
+            ("deepseek-v4.1-flash-fast", 600_000, 2_400_000, 12_000, nil),
+            ("deepseek-v4.1-flash-ultra-fast", 1_200_000, 4_800_000, 24_000, nil),
+            ("gpt-5.3-codex-spark", 1_750_000, 14_000_000, 175_000, nil),
+            ("qwen3.8-flash", 150_000, 470_000, 16_000, 200_000),
+            ("amazon-ergo-1.0", 1_100_000, 3_300_000, 33_000, 1_375_000),
+            ("muse-ember-1.0", 100_000, 500_000, 4_000, nil)
+        ]
+        for (id, input, output, cached, write) in prices {
+            let match = try XCTUnwrap(PricingCatalog.officialAPI.match(model: "opencode/" + id, at: date), id)
+            XCTAssertEqual(match.rate, PricingCatalog.rate(input, output, cached, write), id)
+            XCTAssertNil(match.tier)
+            XCTAssertNil(PricingCatalog.officialAPI.match(model: "other/" + id, at: date), id)
+        }
+        XCTAssertEqual(PricingCatalog.officialAPI.match(model: "opencode/muse-ember-1.0", at: date, context: .long)?.rate,
+                       PricingCatalog.rate(300_000, 1_500_000, 12_000))
+        XCTAssertNil(PricingCatalog.officialAPI.match(model: "opencode/qwen3.8-flash-priority", at: date))
+    }
+
+    func testStandaloneServiceTiersUseReportedRatesWithoutInventingPrices() throws {
+        let cases: [(String, [String: Any], String, Int64?)] = [
+            ("claude-opus-5-5", ["speed": "fast", "service_tier": "standard"], "claude-opus-5-5-fast", 8_000_000),
+            ("claude-opus-5-5-fast", ["speed": "standard"], "claude-opus-5-5", 4_000_000),
+            ("claude-opus-5-5", ["service_tier": "priority"], "claude-opus-5-5-priority", nil),
+            ("claude-opus-5-5", ["speed": "standard", "service_tier": "batch"], "claude-opus-5-5-batch", 2_000_000),
+            ("gpt-6.3-astra", ["service_tier": "flex"], "gpt-6.3-astra-flex", nil),
+            ("gpt-6.3-astra", ["service_tier": "auto"], "gpt-6.3-astra", 8_000_000),
+            ("gpt-6.3-astra-fast", ["service_tier": "fast"], "gpt-6.3-astra-fast", 16_000_000),
+            ("gpt-6.3-astra", ["service_tier": "unknown-plan"], "gpt-6.3-astra-unpriced", nil),
+            ("grok-4.7", ["serviceTier": "priority"], "grok-4.7-priority", 4_000_000),
+            ("grok-4.7", ["speed": "fast"], "grok-4.7", 2_000_000),
+            ("minimax-m3", ["service_tier": "PRIORITY"], "minimax-m3-priority", 450_000),
+            ("kimi-k3", ["service_tier": "batch"], "kimi-k3-batch", 1_800_000),
+            ("auto", ["service_tier": "priority"], "auto-priority", nil)
+        ]
+        let date = Date(timeIntervalSince1970: 1_797_379_200)
+        for (raw, usage, expected, input) in cases {
+            let model = try XCTUnwrap(UsagePricing.model(raw, from: usage))
+            XCTAssertEqual(model, expected)
+            XCTAssertEqual(PricingCatalog.officialAPI.match(model: model, at: date)?.rate.inputMicrosPerMillion, input, model)
+        }
+    }
+
+    func testBackgroundWindowsOnlyDiscountEligibleStandardRequests() throws {
+        let date = Date(timeIntervalSince1970: 1_797_379_200)
+        for (window, factor) in [("2h", Int64(7)), ("8h", Int64(6))] {
+            let request: [String: Any] = ["background": true, "background_options": ["completion_window": window]]
+            for raw in ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"] {
+                let model = try XCTUnwrap(UsagePricing.model(raw, from: ["service_tier": "default"], request))
+                for context in [PricingContext.short, .long] {
+                    let base = try XCTUnwrap(PricingCatalog.officialAPI.match(model: raw, at: date, context: context))
+                    let match = try XCTUnwrap(PricingCatalog.officialAPI.match(model: model, at: date, context: context))
+                    XCTAssertEqual(match.rate, base.rate.scaled(by: factor, over: 10), model)
+                }
+            }
+            for (raw, tier) in [("gpt-6.1-sol", "standard"), ("gpt-6.3-astra", "auto"), ("gpt-6.2-sol", "fast")] {
+                let model = try XCTUnwrap(UsagePricing.model(raw, from: ["service_tier": tier], request))
+                XCTAssertNil(PricingCatalog.officialAPI.match(model: model, at: date), model)
+            }
+        }
+    }
+
+    func testAntigravityEffortAndDisplayNamesKeepModelAndPriceTierSeparate() throws {
+        let asOf = Date(timeIntervalSince1970: 1_797_379_200)
+        let cases = [
+            ("Gemini 4 Neon", ["Low", "Medium", "High", "XHigh"], 3_000_000),
+            ("Gemini 4 Carbon", ["Low", "Medium", "High"], 4_000_000),
+            ("Gemini 4 Hydrogen", ["Low", "Medium", "High", "XHigh"], 1_500_000),
+            ("Gemini 4 Argon", ["Medium", "High"], 4_000_000),
+            ("Gemini 3.8 Flash", ["Medium", "High"], 750_000),
+            ("Gemini 3.7 Flash", ["Medium", "High"], 750_000),
+            ("Gemini 3.6 Flash", ["Medium", "High"], 750_000)
+        ]
+        for (display, levels, input) in cases {
+            let slug = display.lowercased().replacingOccurrences(of: " ", with: "-")
+            for level in levels {
+                for model in ["google/\(slug)-\(level)", "\(display) (\(level))"] {
+                    let match = try XCTUnwrap(PricingCatalog.officialAPI.match(model: model, at: asOf), model)
+                    XCTAssertEqual(match.rate.inputMicrosPerMillion, Int64(input), model)
+                    XCTAssertNil(match.tier)
+                }
+            }
+        }
+        XCTAssertEqual(PricingCatalog.officialAPI.match(model: "gemini-4-carbon-high-priority", at: asOf)?
+            .rate.inputMicrosPerMillion, 7_200_000)
+        for model in ["gemini-4-carbon-xhigh", "gemini-4-argon-low", "gemini-4-carbon-high-fast",
+                      "gemini-pro-orchestrator", "gemini-3.1-pro-high", "private-high", "auto"] {
+            XCTAssertNil(PricingCatalog.officialAPI.match(model: model, at: asOf), model)
+        }
+    }
+
+    func testDatedModelNamesUseOnlyKnownSnapshots() {
+        for (snapshot, model) in [("gpt-5.4-mini-2026-03-17", "gpt-5.4-mini"),
+                                  ("gpt-5.4-nano-2026-03-17", "gpt-5.4-nano"),
+                                  ("claude-3-5-haiku-20241022", "claude-haiku-3-5")] {
+            XCTAssertEqual(PricingCatalog.officialAPI.match(model: snapshot, at: Date())?.canonicalModel, model)
+        }
+        XCTAssertNil(PricingCatalog.officialAPI.match(model: "gpt-5.4-mini-2099-01-01", at: Date()))
+    }
+
     func testGPT63AstraTokensReceivePricingCoverage() throws {
         let rows = [snapshot(model: "gpt-6.3-astra"), snapshot(model: "gpt-6.3-astra", pricingContext: .long)]
         let result = try XCTUnwrap(estimator.estimateKnown(for: rows))
@@ -482,11 +585,11 @@ final class CostEstimatorTests: XCTestCase {
     }
 
     func testCatalogRetainsOfficialVerificationMetadata() {
-        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-15-v7")
+        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-16-v8")
         XCTAssertGreaterThanOrEqual(Set(PricingCatalog.officialAPI.sourceURLs).count, 13)
         XCTAssertEqual(
             PricingCatalog.officialAPI.verifiedAt,
-            Date(timeIntervalSince1970: 1_797_292_800)
+            Date(timeIntervalSince1970: 1_797_379_200)
         )
     }
 

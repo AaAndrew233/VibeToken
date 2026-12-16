@@ -131,7 +131,7 @@ actor VSCodeTaskUsageAdapter: UsageSourceAdapter {
             return LocalUsageEvent(
                 idempotencyKey: "\(sourceIdentifier):\(candidate.deduplicationIdentifier):\(index)",
                 sessionIdentifier: candidate.taskIdentifier,
-                model: LocalUsageValue.string(info["model"]) ?? candidate.fallbackModel,
+                model: UsagePricing.model(LocalUsageValue.string(info["model"]) ?? candidate.fallbackModel, from: info),
                 projectLabel: candidate.projectLabel,
                 occurredAt: occurredAt,
                 counters: counters,

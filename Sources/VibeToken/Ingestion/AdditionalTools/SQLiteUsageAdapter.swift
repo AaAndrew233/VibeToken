@@ -322,7 +322,7 @@ enum SQLiteUsageParser {
             events.append(LocalUsageEvent(
                 idempotencyKey: "dimagent:\(identity)",
                 sessionIdentifier: sessionID ?? "unknown",
-                model: model,
+                model: UsagePricing.model(model, from: usage),
                 projectLabel: FileUsageParser.projectName(cwd),
                 occurredAt: occurredAt,
                 counters: counters,
@@ -387,7 +387,7 @@ enum SQLiteUsageParser {
             return LocalUsageEvent(
                 idempotencyKey: "mimocode:\(messageID ?? StableHash.string(rawData))",
                 sessionIdentifier: sessionID ?? "unknown",
-                model: LocalUsageValue.string(record["modelID"]),
+                model: UsagePricing.model(LocalUsageValue.string(record["modelID"]), from: tokens, record),
                 projectLabel: FileUsageParser.projectName(directory),
                 occurredAt: occurredAt,
                 counters: counters,
@@ -501,7 +501,7 @@ enum SQLiteUsageParser {
             return LocalUsageEvent(
                 idempotencyKey: "zcode:\(messageID ?? StableHash.string(rawData))",
                 sessionIdentifier: sessionID ?? "unknown",
-                model: LocalUsageValue.string(record["modelID"]),
+                model: UsagePricing.model(LocalUsageValue.string(record["modelID"]), from: tokens, record),
                 projectLabel: project,
                 occurredAt: occurredAt,
                 counters: counters,
