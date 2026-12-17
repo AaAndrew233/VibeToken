@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 
 struct AntigravityLegacyClient: Sendable {
+    private static let session = CredentialSession.make(localOnly: true)
+
     func events(
         cascadeIdentifiers: [String],
         historyStart: Date
@@ -124,7 +126,7 @@ struct AntigravityLegacyClient: Sendable {
         request.setValue(csrfToken, forHTTPHeaderField: "X-Codeium-Csrf-Token")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await Self.session.data(for: request)
             guard let response = response as? HTTPURLResponse,
                   (200..<300).contains(response.statusCode),
                   let object = try? JSONSerialization.jsonObject(with: data) else {

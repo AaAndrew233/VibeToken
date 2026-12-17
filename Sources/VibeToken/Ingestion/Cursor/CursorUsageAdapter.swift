@@ -11,8 +11,10 @@ protocol CursorUsageTransport: Sendable {
 }
 
 struct URLSessionCursorUsageTransport: CursorUsageTransport {
+    private static let session = CredentialSession.make()
+
     func send(_ request: URLRequest) async throws -> CursorHTTPResult {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         guard let response = response as? HTTPURLResponse else {
             throw CursorUsageError.invalidResponse
         }

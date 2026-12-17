@@ -4,6 +4,8 @@ Bug fixes, focused documentation improvements, and tests are welcome. Please ope
 
 Never commit real session logs, service URLs, email addresses, passwords, tokens, cookies, or other personal data.
 
+Before pushing, use a GitHub no-reply commit identity and run `python3 scripts/check-privacy.py` after staging. The check scans tracked files on disk for common credential patterns and private file names. Review screenshots and commit metadata separately. CI also checks the built app for local build paths.
+
 ## Local development
 
 Requirements: macOS 14+ and Xcode 16 or Swift 6 command-line tools.

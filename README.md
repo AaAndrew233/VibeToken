@@ -165,6 +165,7 @@ Scheduled changes take effect automatically. VibeToken does not fetch prices onl
 
 - **Local storage**: VibeToken opens source logs and databases read-only and keeps the usage index on your Mac. It does not store or upload conversation bodies.
 - **Network access**: Cursor uses your existing session to fetch the official usage export at most once every 5 minutes. Sub2API contacts your configured service when connected. The Colab CLI uses the network; the Gemini API card reads local records. Legacy Antigravity data may require its running local language server.
+- **Redirects**: In source builds, credentialed Sub2API, Cursor usage and local Antigravity requests reject HTTP redirects. Enter the final Sub2API address directly.
 - **Relay sessions**: Sub2API sessions are stored in permission-restricted files, not Keychain. Other processes running as the same macOS user may be able to read them. Automatic monitoring and quota-only refreshes do not request relay account credential rotation. Explicitly confirming a plan and quota update can rotate credentials on the server.
 
 ## Contribute

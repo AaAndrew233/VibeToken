@@ -40,13 +40,8 @@ actor Sub2APIClient: Sub2APIClientServing {
         sessionStore: any Sub2APISessionStoring,
         requestTimeout: TimeInterval
     ) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
         self.init(
-            loader: URLSession(configuration: configuration),
+            loader: CredentialSession.make(),
             sessionStore: sessionStore,
             requestTimeout: requestTimeout
         )

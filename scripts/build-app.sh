@@ -7,7 +7,9 @@ build_dir="$project_dir/.build/release"
 app_bundle="$project_dir/dist/VibeToken.app"
 
 cd "$project_dir"
-swift build -c release
+swift build -c release \
+    -Xswiftc -debug-prefix-map -Xswiftc "$project_dir=." \
+    -Xswiftc -file-prefix-map -Xswiftc "$project_dir=."
 
 rm -rf "$app_bundle"
 mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
@@ -19,6 +21,10 @@ resource_bundle="$build_dir/VibeToken_VibeToken.bundle"
 if [ -d "$resource_bundle" ]; then
     cp -R "$resource_bundle" "$app_bundle/Contents/Resources/"
 fi
+
+# Drop the linker's absolute object paths before signing the distributed copy.
+/usr/bin/strip -S "$app_bundle/Contents/MacOS/VibeToken"
+python3 "$script_dir/check-privacy.py" --app "$app_bundle"
 
 codesign --force --sign - "$app_bundle"
 codesign --verify --deep --strict "$app_bundle"

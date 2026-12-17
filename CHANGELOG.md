@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Security
+
+- Reject redirects on authenticated Sub2API, Cursor usage and legacy Antigravity requests. Use the final relay address directly.
+- Strip local build paths from macOS releases and check tracked files and built apps for sensitive data in CI.
+
 ## [0.1.11] - 2026-12-17
 
 ### Added

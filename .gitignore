@@ -10,3 +10,25 @@ dist/
 design-work/
 artifacts/
 design-qa.md
+
+# Local credentials, exported usage and runtime state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.vscdb
+*.vscdb-*
+sub2api-session.json
+sub2api-connection.json
+sub2api-capacity-config.json
+cursor-usage.csv
