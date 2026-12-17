@@ -8,14 +8,14 @@ final class MenuBarSummaryAnimator {
     private var startTokens: Int64 = 0
     private var targetTokens: Int64?
     private var animationStartedAt: TimeInterval = 0
-    private var estimatedCost: MoneyAmount?
+    private var estimatedCost: [MoneyAmount] = []
     private var locale = Locale(identifier: "zh_CN")
 
     init(button: NSStatusBarButton) {
         self.button = button
     }
 
-    func update(tokens: Int64?, estimatedCost: MoneyAmount?, locale: Locale) {
+    func update(tokens: Int64?, estimatedCost: [MoneyAmount], locale: Locale) {
         self.estimatedCost = estimatedCost
         self.locale = locale
 

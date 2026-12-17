@@ -4,6 +4,61 @@ import XCTest
 @testable import VibeToken
 
 final class DatabaseMigrationTests: XCTestCase {
+    func testV4UpgradeSeparatesUnmeteredLiveRowsAndPersistsDuplexOnlyOnce() throws {
+        let queue = try DatabaseQueue()
+        try DatabaseMigratorFactory.make().migrate(queue, upTo: "v4_cache_write_lifetimes")
+        let start = Date(timeIntervalSince1970: 1_797_379_200)
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO usage_sources (id, kind, display_name, status, accuracy)
+                VALUES ('gemini-cli', 'local_jsonl', 'Gemini CLI', 'online', 'exact');
+                INSERT INTO conversations (id, source_id, external_session_hash, model_id)
+                VALUES ('gemini-cli:fixture', 'gemini-cli', 'fixture', 'gemini-live-1');
+                """)
+            try db.execute(sql: """
+                INSERT INTO usage_events (
+                    idempotency_key, conversation_id, occurred_at, model_id, input_tokens, total_tokens, accuracy
+                ) VALUES ('prior', 'gemini-cli:fixture', ?, 'gemini-live-1', 100, 100, 'exact')
+                """, arguments: [start])
+        }
+        let repository = try UsageRepository(database: VibeTokenDatabase(writer: queue))
+        let end = start.addingTimeInterval(90)
+        let old = try repository.aggregate(source: nil, from: start, through: end)
+        XCTAssertEqual(old.snapshot?.totalTokens, 100)
+        XCTAssertNil(try XCTUnwrap(old.pricingSnapshots.first).mediaUsage)
+        let events = [
+            LocalUsageEvent(idempotencyKey: "live", sessionIdentifier: "fixture", model: "gemini-live-1",
+                            projectLabel: nil, occurredAt: end,
+                            counters: LocalUsageValue.counters(input: 200, cachedInput: 200, cacheWrite: 0,
+                                                               output: 100, reasoning: 0),
+                            rawSchemaVersion: "test", mediaUsage: MediaUsage(
+                                audioInput: 100, cachedAudioInput: 100, visualInput: 100,
+                                cachedVisualInput: 100, audioOutput: 100)),
+            LocalUsageEvent(idempotencyKey: "duplex", sessionIdentifier: "fixture", model: "gemini-live-duplex-1",
+                            projectLabel: nil, occurredAt: end, counters: .zero, rawSchemaVersion: "test",
+                            mediaUsage: MediaUsage(audioSeconds: 60, audioVideoSeconds: 20))
+        ]
+        for _ in 0..<2 {
+            try repository.persistLocalEvents(events, sourceIdentifier: "gemini-cli", sourceDisplayName: "Gemini CLI",
+                                              sourceKind: "local_jsonl", accuracy: .exact)
+        }
+        let summary = try repository.aggregate(source: nil, from: start, through: end)
+        XCTAssertEqual(summary.pricingSnapshots.count, 3)
+        let estimator = CostEstimator(catalog: .officialAPI)
+        let cost = try XCTUnwrap(estimator.estimateKnown(for: summary.pricingSnapshots))
+        XCTAssertEqual(cost.totalTokens, 600)
+        XCTAssertEqual(cost.pricedTokens, 500)
+        XCTAssertFalse(cost.isComplete)
+        XCTAssertEqual(cost.amounts, [MoneyAmount(micros: 126_620, currencyCode: "USD")])
+        let trend = try repository.trend(source: nil, intervals: [
+            UsageTrendInterval(bucketStart: start, rangeStart: start, rangeEnd: end)
+        ], granularity: .hourly)
+        let point = try XCTUnwrap(UsageTrendBuilder.points(from: trend, costEstimator: estimator).first)
+        XCTAssertEqual(point.estimatedCosts, cost.amounts)
+        XCTAssertFalse(point.isCostComplete)
+        XCTAssertEqual(point.totalTokens, 600)
+    }
+
     func testUpgradeKeepsOldUsageAndResumesCacheWriteAccounting() throws {
         let queue = try DatabaseQueue()
         try DatabaseMigratorFactory.make().migrate(queue, upTo: "v3_codex_replay_deduplication")
@@ -57,7 +112,7 @@ final class DatabaseMigrationTests: XCTestCase {
         ], granularity: .hourly)
         let point = try XCTUnwrap(UsageTrendBuilder.points(from: trend, costEstimator: estimator).first)
         XCTAssertEqual(point.totalTokens, 150)
-        XCTAssertEqual(point.estimatedCost?.micros, 1_700)
+        XCTAssertEqual(point.estimatedCosts.first?.micros, 1_700)
     }
 
     func testInitialMigrationCreatesRequiredTables() throws {
@@ -92,6 +147,8 @@ final class DatabaseMigrationTests: XCTestCase {
         XCTAssertTrue(eventColumns.contains("raw_token_ordinal"))
         XCTAssertTrue(eventColumns.contains("replay_fingerprint"))
         XCTAssertTrue(eventColumns.contains("long_cache_write_tokens"))
+        XCTAssertTrue(eventColumns.contains("audio_input_tokens"))
+        XCTAssertTrue(eventColumns.contains("audio_video_seconds"))
         XCTAssertTrue(checkpointColumns.contains("last_long_cache_write_tokens"))
         XCTAssertTrue(checkpointColumns.contains("current_model"))
         XCTAssertTrue(checkpointColumns.contains("last_total_tokens"))

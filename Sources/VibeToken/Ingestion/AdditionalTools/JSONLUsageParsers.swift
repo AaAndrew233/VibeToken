@@ -101,20 +101,22 @@ extension FileUsageParser {
                 )
             )
             guard counters.totalTokens > 0 else { return nil }
+            let priced = UsagePricing.arkUsage(model: UsagePricing.model(
+                LocalUsageValue.string(message["model"]) ?? LocalUsageValue.string(record["model"]),
+                from: usage, message, record
+            ), usage: usage, counters: counters)
             let identity = LocalUsageValue.string(record["id"])
                 ?? LocalUsageValue.string(message["id"])
                 ?? String(offset)
             return LocalUsageEvent(
                 idempotencyKey: "openclaw:\(sessionIdentifier):\(identity)",
                 sessionIdentifier: sessionIdentifier,
-                model: UsagePricing.model(
-                    LocalUsageValue.string(message["model"]) ?? LocalUsageValue.string(record["model"]),
-                    from: usage, message, record
-                ),
+                model: priced.model,
                 projectLabel: project,
                 occurredAt: occurredAt,
-                counters: counters,
-                rawSchemaVersion: "openclaw-message-usage-v1"
+                counters: priced.counters,
+                rawSchemaVersion: "openclaw-message-usage-v1",
+                mediaUsage: priced.media
             )
         }
     }

@@ -2,6 +2,40 @@ import Foundation
 
 /// 复用已有模型后缀分组，避免不同服务档位在估算前合并。只持久化已知标记。
 enum UsagePricing {
+    // 方舟 Chat/Responses 的输入含缓存；部分工具同时提供已拆分的 input/cacheRead。
+    static func arkUsage(model: String?, usage: [String: Any], counters: TokenUsageCounters)
+        -> (model: String?, counters: TokenUsageCounters, media: MediaUsage?) {
+        guard let model,
+              let name = PricingCatalog.splitTier(model).base.split(separator: "/").last?.lowercased(),
+              ["doubao-seed-evolving", "doubao-seed-2-2-turbo-261215", "coze-2-2-turbo-261215",
+               "deepseek-v4-1-flash-261214", "deepseek-v4-1-flash-economy-261214"].contains(name)
+        else { return (model, counters, nil) }
+        let rawDetails = usage["prompt_tokens_details"] ?? usage["input_tokens_details"]
+        let details = LocalUsageValue.dictionary(rawDetails)
+        let hit = LocalUsageValue.exactCount(details?["cached_tokens"] ?? counters.cachedInputTokens)
+        var result = counters
+        if let rawInput = usage["prompt_tokens"] ?? usage["input_tokens"] {
+            guard let prompt = LocalUsageValue.exactCount(rawInput) else { return (model + "-unpriced", counters, nil) }
+            let cached = min(prompt, hit ?? 0)
+            let rawOutput = usage["completion_tokens"] ?? usage["output_tokens"]
+            let output = rawOutput.flatMap { LocalUsageValue.exactCount($0) }.map { max(0, $0 - counters.reasoningTokens) }
+            result = LocalUsageValue.counters(
+                input: prompt - cached, cachedInput: cached, cacheWrite: counters.cacheWriteTokens,
+                output: output ?? counters.outputTokens, reasoning: counters.reasoningTokens
+            )
+        }
+        guard rawDetails == nil || details != nil, let hit, hit == result.cachedInputTokens,
+              let audio = LocalUsageValue.exactCount(details?["audio_tokens"] ?? 0),
+              let cachedAudio = LocalUsageValue.exactCount(details?["audio_cached_tokens"] ?? 0),
+              cachedAudio <= min(audio, hit), audio - cachedAudio <= result.inputTokens,
+              audio == 0 || !name.hasPrefix("deepseek-"),
+              audio == 0 || hit == 0 || details?["audio_cached_tokens"] != nil else {
+            return (model + "-unpriced", result, nil)
+        }
+        let media = MediaUsage(audioInput: audio - cachedAudio, cachedAudioInput: cachedAudio)
+        return (model, result, audio == 0 ? nil : media)
+    }
+
     static func model(_ model: String?, from sources: [String: Any]...) -> String? {
         guard let model = LocalUsageValue.string(model) else { return nil }
         let tier = sources.lazy.compactMap { source in

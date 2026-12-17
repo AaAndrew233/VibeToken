@@ -57,7 +57,7 @@ final class UsageDistributionTests: XCTestCase {
             id: id,
             displayName: id,
             totalTokens: tokens,
-            estimatedCost: costMicros.map { MoneyAmount(micros: $0, currencyCode: "USD") },
+            estimatedCosts: costMicros.map { [MoneyAmount(micros: $0, currencyCode: "USD")] } ?? [],
             isCostComplete: costMicros != nil
         )
     }

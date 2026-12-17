@@ -123,7 +123,7 @@ private struct OverviewView: View {
                         Text(state.estimatedCostText())
                             .font(.system(size: 30, weight: .semibold))
                             .monospacedDigit()
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .minimumScaleFactor(0.5)
                             .allowsTightening(true)
                         if let coverage = state.costCoverageText() {
@@ -321,6 +321,7 @@ private struct DistributionCard: View {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
                 Spacer(minLength: 12)
+                if metric == .cost { CostCurrencyPicker(state: state) }
                 Picker("", selection: $metric) {
                     Text(state.text(.tokensMetric)).tag(UsageDistributionMetric.tokens)
                     Text(state.text(.costMetric)).tag(UsageDistributionMetric.cost)
@@ -331,7 +332,7 @@ private struct DistributionCard: View {
             }
 
             if slices.isEmpty {
-                Text(metric == .cost ? state.text(.noPricedCost) : state.text(.noData))
+                Text(state.emptyChartText(metric))
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 142)
@@ -364,6 +365,7 @@ private struct DistributionCard: View {
         .onChange(of: metric) {
             highlightedID = nil
         }
+        .onChange(of: state.chartCurrency) { highlightedID = nil }
     }
 
     private var ring: some View {
@@ -438,7 +440,8 @@ private struct DistributionCard: View {
         UsageDistributionBuilder.slices(
             from: items,
             metric: metric,
-            otherLabel: state.text(.other)
+            otherLabel: state.text(.other),
+            currencyCode: state.chartCurrency
         )
     }
 
@@ -489,7 +492,7 @@ private struct DistributionCard: View {
             return TokenFormatter.string(value, locale: displayLocale)
         case .cost:
             return MoneyFormatter.string(
-                MoneyAmount(micros: value, currencyCode: "USD"),
+                MoneyAmount(micros: value, currencyCode: state.chartCurrency),
                 locale: displayLocale
             )
         }

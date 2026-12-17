@@ -112,11 +112,11 @@ final class CostEstimatorTests: XCTestCase {
         let rows = [snapshot(model: "gpt-6.3-astra"), snapshot(model: "gpt-6.3-astra", pricingContext: .long)]
         let result = try XCTUnwrap(estimator.estimateKnown(for: rows))
 
-        XCTAssertEqual(result.amount.micros, 98_400_000 + 156_800_000)
+        XCTAssertEqual(result.amounts.first?.micros, 98_400_000 + 156_800_000)
         XCTAssertEqual(result.pricedTokens, 10_000_000)
         XCTAssertEqual(result.coveragePercentage, 100)
         XCTAssertTrue(result.isComplete)
-        XCTAssertEqual(estimator.estimate(for: rows), result.amount)
+        XCTAssertEqual(estimator.estimate(for: rows), result.amounts.first)
         XCTAssertEqual(estimator.estimate(for: rows[0])?.matchedModel, "gpt-6.3-astra")
     }
 
@@ -125,7 +125,7 @@ final class CostEstimatorTests: XCTestCase {
             snapshot(model: "gpt-6.2-astra")
         ]))
 
-        XCTAssertEqual(result.amount.micros, 98_400_000)
+        XCTAssertEqual(result.amounts.first?.micros, 98_400_000)
         XCTAssertEqual(result.pricedTokens, 5_000_000)
         XCTAssertEqual(result.coveragePercentage, 100)
         XCTAssertTrue(result.isComplete)
@@ -346,7 +346,7 @@ final class CostEstimatorTests: XCTestCase {
         let mixed = snapshot(model: "claude-sonnet-4-5", inputTokens: 10, cachedInputTokens: 30,
                              cacheWriteTokens: 25, longCacheWriteTokens: 10, outputTokens: 40, reasoningTokens: 0)
         let coverage = try XCTUnwrap(estimator.estimateKnown(for: [mixed]))
-        XCTAssertEqual(coverage.amount.micros, 755)
+        XCTAssertEqual(coverage.amounts.first?.micros, 755)
         XCTAssertEqual(coverage.totalTokens, 105)
     }
 
@@ -475,7 +475,7 @@ final class CostEstimatorTests: XCTestCase {
         let rows = [snapshot(model: "anthropic/claude-opus-5.5"),
                     snapshot(model: "models/gemini-4-carbon", recordedAt: Date(timeIntervalSince1970: 1_796_083_200))]
         let result = try XCTUnwrap(estimator.estimateKnown(for: rows))
-        XCTAssertEqual(result.amount.micros, 49_200_000 + 48_200_000)
+        XCTAssertEqual(result.amounts.first?.micros, 49_200_000 + 48_200_000)
         XCTAssertEqual(result.pricedTokens, 10_000_000)
         XCTAssertTrue(result.isComplete)
         for id in ["claude-opus-5-5-priority", "claude-haiku-5-5-fast", "claude-fable-5-1-fast",
@@ -584,12 +584,111 @@ final class CostEstimatorTests: XCTestCase {
         XCTAssertEqual(estimate.amount.micros, 28_200_000)
     }
 
+    func testBailianRouteDoesNotFallThroughToUpstreamPrice() throws {
+        let start = try Date("2026-12-15T16:00:00Z", strategy: .iso8601)
+        let model = "deepseek-v4.1-flash-1214"
+        let route = "vanchin/" + model
+        XCTAssertNil(estimator.catalog.match(model: route, at: start.addingTimeInterval(-1)))
+        for id in [route, "bailian/" + route, route.uppercased()] {
+            for date in [start, start.addingTimeInterval(10 * 3600)] {
+                let charge = try XCTUnwrap(estimator.estimate(for: snapshot(
+                    model: id, cacheWriteTokens: 0, reasoningTokens: 0, recordedAt: date
+                )))
+                XCTAssertEqual(charge.matchedModel, route)
+                XCTAssertEqual(charge.amount, MoneyAmount(micros: 10_040_000, currencyCode: "CNY"))
+                XCTAssertEqual(estimator.catalog.match(model: model, at: date)?.currencyCode, "USD")
+                XCTAssertNil(estimator.catalog.match(model: id + "-fast", at: date))
+            }
+        }
+        XCTAssertNil(estimator.catalog.match(model: "vanchin/deepseek-v4-pro", at: start))
+    }
+
+    func testArkPeakAndOffPeakPricesAreIndependentOfUpstreamHolidays() throws {
+        let day = try Date("2027-01-01T00:00:00Z", strategy: .iso8601)
+        let normal = "deepseek-v4-1-flash-261214"
+        let economy = "volcengine/deepseek-v4-1-flash-economy-261214"
+        for (offset, factor): (TimeInterval, Int64) in [(0, 1), (1, 2), (4, 1), (6, 2), (10, 1), (25, 1)] {
+            let date = day.addingTimeInterval(offset * 3600)
+            let rate = try XCTUnwrap(estimator.catalog.match(model: normal, at: date))
+            XCTAssertEqual(rate.currencyCode, "CNY")
+            XCTAssertEqual(rate.rate, PricingCatalog.rate(1_000_000, 4_000_000, 20_000).scaled(by: factor))
+            XCTAssertEqual(estimator.catalog.match(model: economy, at: date)?.rate,
+                           PricingCatalog.rate(800_000, 3_200_000, 16_000).scaled(by: factor))
+            XCTAssertEqual(estimator.catalog.match(model: "deepseek-flash", at: date)?.rate.inputMicrosPerMillion, 150_000)
+            for tier in ["-flex", "-batch"] {
+                XCTAssertEqual(estimator.catalog.match(model: normal + tier, at: date)?.rate,
+                               PricingCatalog.rate(1_000_000, 4_000_000, 20_000))
+                XCTAssertNil(estimator.catalog.match(model: economy + tier, at: date))
+            }
+        }
+    }
+
+    func testArkDiscountsKeepCacheHitRateAndDoNotApplyToEvolving() throws {
+        let start = try Date("2026-12-15T16:00:00Z", strategy: .iso8601)
+        for model in ["doubao-seed-2-2-turbo-261215", "coze-2-2-turbo-261215", "volcengine/doubao-seed-evolving"] {
+            XCTAssertNil(estimator.catalog.match(model: model, at: start.addingTimeInterval(-1)))
+            let match = try XCTUnwrap(estimator.catalog.match(model: model, at: start, context: .long))
+            XCTAssertEqual(match.rate, PricingCatalog.rate(3_000_000, 15_000_000, 150_000))
+            XCTAssertEqual(match.currencyCode, "CNY")
+            for tier in ["flex", "batch"] {
+                let id = try XCTUnwrap(UsagePricing.model(model, from: ["service_tier": tier]))
+                XCTAssertEqual(estimator.catalog.match(model: id, at: start)?.rate,
+                               model.hasSuffix("evolving") ? nil : PricingCatalog.rate(1_500_000, 7_500_000, 150_000))
+            }
+            XCTAssertNil(estimator.catalog.match(model: model + "-fast", at: start))
+        }
+    }
+
+    func testMixedCurrenciesStaySeparateInCoverageTrendAndDistribution() throws {
+        let date = try Date("2026-12-17T00:00:00Z", strategy: .iso8601)
+        let usd = snapshot(model: "gpt-6.3-astra", recordedAt: date)
+        let cny = snapshot(model: "vanchin/deepseek-v4.1-flash-1214", cacheWriteTokens: 0, recordedAt: date)
+        let rows = [cny, usd, cny, snapshot(model: "unknown")]
+        let coverage = try XCTUnwrap(estimator.estimateKnown(for: rows))
+        XCTAssertNil(estimator.estimate(for: [usd, cny]))
+        XCTAssertEqual(estimator.estimate(for: [cny, cny])?.currencyCode, "CNY")
+        XCTAssertFalse(coverage.isComplete)
+        XCTAssertEqual(coverage.pricedTokens, 13_000_000)
+        XCTAssertEqual(coverage.totalTokens, 18_000_000)
+        XCTAssertEqual(coverage.amounts, [
+            MoneyAmount(micros: 98_400_000, currencyCode: "USD"),
+            MoneyAmount(micros: 36_080_000, currencyCode: "CNY")
+        ])
+        let series = UsageTrendSeries(granularity: .daily, buckets: [.init(bucketStart: date, modelSnapshots: rows)])
+        let point = try XCTUnwrap(UsageTrendBuilder.points(from: series, costEstimator: estimator).first)
+        XCTAssertEqual(point.estimatedCosts, coverage.amounts)
+        XCTAssertFalse(point.isCostComplete)
+        let item = UsageDistributionItem(id: "tool", displayName: "Tool", totalTokens: coverage.totalTokens,
+                                         estimatedCosts: coverage.amounts, isCostComplete: false)
+        for cost in coverage.amounts {
+            let slices = UsageDistributionBuilder.slices(from: [item], metric: .cost, otherLabel: "Other",
+                                                          currencyCode: cost.currencyCode)
+            XCTAssertEqual(slices.map(\.value), [cost.micros])
+        }
+        let summary = MenuBarSummaryFormatter.string(tokens: coverage.totalTokens, estimatedCost: coverage.amounts,
+                                                      locale: Locale(identifier: "zh_CN"))
+        XCTAssertTrue(summary.hasSuffix("$98.40 · ¥36.08"), summary)
+    }
+
+    func testContributorEndIsExclusiveWithoutRedirectingToStandard() throws {
+        let cutoff = try Date("2026-12-16T16:00:00Z", strategy: .iso8601)
+        XCTAssertTrue(estimator.catalog.effectiveBoundaries.contains(cutoff))
+        for model in ["muse-spark-1.2", "muse-spark-1.3"] {
+            let retired = model + "-contributor"
+            let previous = estimator.catalog.match(model: retired, at: cutoff.addingTimeInterval(-1))
+            XCTAssertEqual(previous?.rate, PricingCatalog.rate(100_000, 200_000, 2_000))
+            XCTAssertNil(estimator.catalog.match(model: retired, at: cutoff))
+            XCTAssertNil(estimator.catalog.match(model: "meta/" + retired, at: cutoff.addingTimeInterval(1)))
+            XCTAssertEqual(estimator.catalog.match(model: model, at: cutoff)?.rate.inputMicrosPerMillion, 1_250_000)
+        }
+    }
+
     func testCatalogRetainsOfficialVerificationMetadata() {
-        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-16-v8")
+        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-17-v9")
         XCTAssertGreaterThanOrEqual(Set(PricingCatalog.officialAPI.sourceURLs).count, 13)
         XCTAssertEqual(
             PricingCatalog.officialAPI.verifiedAt,
-            Date(timeIntervalSince1970: 1_797_379_200)
+            Date(timeIntervalSince1970: 1_797_465_600)
         )
     }
 
@@ -649,7 +748,7 @@ final class CostEstimatorTests: XCTestCase {
 
         let result = try XCTUnwrap(estimator.estimateKnown(for: [known, unknown]))
 
-        XCTAssertEqual(result.amount.micros, 71_750_000)
+        XCTAssertEqual(result.amounts.first?.micros, 71_750_000)
         XCTAssertEqual(result.pricedTokens, 5_000_000)
         XCTAssertEqual(result.totalTokens, 10_000_000)
         XCTAssertFalse(result.isComplete)
@@ -662,6 +761,51 @@ final class CostEstimatorTests: XCTestCase {
         ]))
     }
 
+    func testLiveMediaIsRemovedFromTextBaseAndTimeIsBilledOnce() throws {
+        let live = "gemini-live-1"
+        let duplex = "gemini-live-duplex-1"
+        let start = Date(timeIntervalSince1970: 1_797_379_200)
+        let estimator = CostEstimator(catalog: .officialAPI)
+        func charge(_ model: String, _ media: MediaUsage?, date: Date? = nil) -> Int64? {
+            estimator.estimate(for: snapshot(model: model, cacheWriteTokens: 0, recordedAt: date ?? start,
+                                             mediaUsage: media))?.amount.micros
+        }
+        let usage = MediaUsage(audioInput: 500_000, cachedAudioInput: 250_000, visualInput: 250_000,
+                               cachedVisualInput: 250_000, audioOutput: 500_000)
+        // Input $1.9375 + cache $0.06875 + visible output $8.25 + reasoning $4.50.
+        XCTAssertEqual(charge(live, usage), 14_756_250)
+        XCTAssertEqual(charge(duplex, MediaUsage(audioSeconds: 60, audioVideoSeconds: 20)), 16_700_000)
+        XCTAssertNil(charge(live, nil))
+        XCTAssertNil(charge(duplex, nil))
+        XCTAssertNil(charge(live, usage, date: start.addingTimeInterval(-1)))
+        XCTAssertNil(charge(duplex, usage))
+        XCTAssertNil(charge(live, MediaUsage(audioInput: 700_000, visualInput: 500_000)))
+        XCTAssertNil(charge(live, MediaUsage(audioSeconds: 1)))
+        XCTAssertNil(charge(duplex, MediaUsage(audioSeconds: Int64.max)))
+        XCTAssertNil(charge(live + "-batch", usage))
+    }
+
+    func testArkAudioCacheIsNotChargedAsOrdinaryInput() throws {
+        let model = "coze-2-2-turbo-261215"
+        let estimator = CostEstimator(catalog: .officialAPI)
+        let counters = LocalUsageValue.counters(input: 2_000_000, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0)
+        let details = ["audio_tokens": 2_000_000, "cached_tokens": 1_000_000, "audio_cached_tokens": 1_000_000]
+        for (tier, cost) in [("", 47_250_000), ("-batch", 24_750_000), ("-flex", 24_750_000)] {
+            let priced = UsagePricing.arkUsage(model: model + tier,
+                usage: ["prompt_tokens": 2_000_000, "prompt_tokens_details": details], counters: counters)
+            XCTAssertEqual(priced.counters.totalTokens, 2_000_000)
+            let row = snapshot(model: priced.model, inputTokens: priced.counters.inputTokens,
+                               cachedInputTokens: priced.counters.cachedInputTokens, cacheWriteTokens: 0,
+                               outputTokens: 0, reasoningTokens: 0, recordedAt: Date(timeIntervalSince1970: 1_797_379_200),
+                               mediaUsage: priced.media)
+            XCTAssertEqual(estimator.estimate(for: row)?.amount, MoneyAmount(micros: Int64(cost), currencyCode: "CNY"))
+        }
+        let unknown = UsagePricing.arkUsage(model: model, usage: [
+            "input_tokens_details": ["audio_tokens": 2, "cached_tokens": 1]
+        ], counters: counters)
+        XCTAssertEqual(unknown.model, model + "-unpriced")
+    }
+
     private func snapshot(
         model: String?,
         inputTokens: Int64 = 1_000_000,
@@ -671,7 +815,8 @@ final class CostEstimatorTests: XCTestCase {
         outputTokens: Int64 = 1_000_000,
         reasoningTokens: Int64 = 1_000_000,
         recordedAt: Date = Date(timeIntervalSince1970: 0),
-        pricingContext: PricingContext = .short
+        pricingContext: PricingContext = .short,
+        mediaUsage: MediaUsage? = nil
     ) -> TokenUsageSnapshot {
         TokenUsageSnapshot(
             source: "codex",
@@ -686,7 +831,7 @@ final class CostEstimatorTests: XCTestCase {
             recordedAt: recordedAt,
             accuracy: .exact,
             pricingContext: pricingContext,
-            longCacheWriteTokens: longCacheWriteTokens
+            longCacheWriteTokens: longCacheWriteTokens, mediaUsage: mediaUsage
         )
     }
 

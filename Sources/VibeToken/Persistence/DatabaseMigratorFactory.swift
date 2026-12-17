@@ -157,6 +157,19 @@ enum DatabaseMigratorFactory {
             }
         }
 
+        migrator.registerMigration("v5_media_usage") { database in
+            // 不回填旧数据：没有明细和确认没有音视频用量是不同的状态。
+            try database.alter(table: "usage_events") { table in
+                table.add(column: "audio_input_tokens", .integer)
+                table.add(column: "cached_audio_input_tokens", .integer)
+                table.add(column: "visual_input_tokens", .integer)
+                table.add(column: "cached_visual_input_tokens", .integer)
+                table.add(column: "audio_output_tokens", .integer)
+                table.add(column: "audio_seconds", .integer)
+                table.add(column: "audio_video_seconds", .integer)
+            }
+        }
+
         return migrator
     }
 }

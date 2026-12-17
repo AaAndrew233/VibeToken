@@ -10,7 +10,7 @@ struct UsageDistributionItem: Equatable, Identifiable, Sendable {
     let id: String
     let displayName: String
     let totalTokens: Int64
-    let estimatedCost: MoneyAmount?
+    let estimatedCosts: [MoneyAmount]
     let isCostComplete: Bool
 }
 
@@ -33,7 +33,8 @@ enum UsageDistributionBuilder {
         from items: [UsageDistributionItem],
         metric: UsageDistributionMetric,
         otherLabel: String,
-        visibleItemLimit: Int = 6
+        visibleItemLimit: Int = 6,
+        currencyCode: String = "USD"
     ) -> [UsageDistributionSlice] {
         guard visibleItemLimit > 0 else { return [] }
         let candidates = items.compactMap { item -> (UsageDistributionItem, Int64)? in
@@ -41,7 +42,8 @@ enum UsageDistributionBuilder {
             case .tokens:
                 return item.totalTokens > 0 ? (item, item.totalTokens) : nil
             case .cost:
-                guard let cost = item.estimatedCost, cost.micros > 0 else { return nil }
+                guard let cost = item.estimatedCosts.first(where: { $0.currencyCode == currencyCode }),
+                      cost.micros > 0 else { return nil }
                 return (item, cost.micros)
             }
         }.sorted { left, right in

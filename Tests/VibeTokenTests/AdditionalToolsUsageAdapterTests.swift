@@ -37,6 +37,28 @@ final class AdditionalToolsUsageAdapterTests: XCTestCase {
         XCTAssertEqual(events.map(\.model), ["grok-4.6-priority", "grok-4.7"])
     }
 
+    func testOpenClawArkAudioSurvivesIngestionWithoutDoubleChargingCacheHits() async throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let now = Date(timeIntervalSince1970: 1_797_465_600)
+        let usage = #"{"prompt_tokens":80,"completion_tokens":10,"prompt_tokens_details":{"audio_tokens":20,"cached_tokens":30,"audio_cached_tokens":5}}"#
+        let message = #"{"role":"assistant","model":"doubao-seed-2-2-turbo-261215","usage":\#(usage)}"#
+        try write(
+            #"{"id":"ark","type":"message","timestamp":"2026-12-17T00:00:00Z","message":\#(message)}"#,
+            to: home.appendingPathComponent(".openclaw/agents/default/sessions/fixture.jsonl")
+        )
+        let repository = try UsageRepository(database: VibeTokenDatabase.inMemory())
+        let adapter = FileUsageAdapter(tool: .openClaw, configuration: makeTestConfiguration(dataRoot: home),
+                                       repository: repository, homeDirectory: home, environment: [:])
+        try await adapter.ingestRecentSessions(now: now)
+        let usageRows = try repository.aggregate(source: adapter.sourceIdentifier, from: now, through: now)
+        XCTAssertEqual(usageRows.snapshot?.totalTokens, 90)
+        XCTAssertEqual(usageRows.pricingSnapshots.first?.mediaUsage, MediaUsage(audioInput: 15, cachedAudioInput: 5))
+        // 35 × 3 + 15 × 45 + 25 × 0.15 + 5 × 2.25 + 10 × 15 = 945 微元。
+        XCTAssertEqual(CostEstimator(catalog: .officialAPI).estimate(for: usageRows.pricingSnapshots),
+                       MoneyAmount(micros: 945, currencyCode: "CNY"))
+    }
+
     func testAllFileToolsParseExactUsageAndRemainIdempotent() async throws {
         let home = try makeTemporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }

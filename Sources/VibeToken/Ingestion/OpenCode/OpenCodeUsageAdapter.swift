@@ -222,7 +222,6 @@ actor OpenCodeUsageAdapter: UsageSourceAdapter {
         let cached = LocalUsageValue.count(cache?["read"])
         let writes = LocalUsageValue.count(cache?["write"])
         let reasoning = LocalUsageValue.count(tokens["reasoning"])
-        guard input > 0 || output > 0 || cached > 0 || writes > 0 || reasoning > 0 else { return nil }
 
         let sessionIdentifier = LocalUsageValue.string(record["sessionID"])
             ?? fallbackSessionIdentifier
@@ -236,20 +235,23 @@ actor OpenCodeUsageAdapter: UsageSourceAdapter {
         let rootPath = LocalUsageValue.string(
             LocalUsageValue.dictionary(record["path"])?["root"]
         )
+        let priced = UsagePricing.arkUsage(
+            model: UsagePricing.model(usesConsole ? qualified : model, from: tokens, record),
+            usage: tokens,
+            counters: LocalUsageValue.counters(
+                input: input, cachedInput: cached, cacheWrite: writes, output: output, reasoning: reasoning
+            )
+        )
+        guard priced.counters.totalTokens > 0 else { return nil }
         return LocalUsageEvent(
             idempotencyKey: "opencode:\(messageIdentifier)",
             sessionIdentifier: sessionIdentifier,
-            model: UsagePricing.model(usesConsole ? qualified : model, from: tokens, record),
+            model: priced.model,
             projectLabel: rootPath.flatMap(lastPathComponent),
             occurredAt: occurredAt,
-            counters: LocalUsageValue.counters(
-                input: input,
-                cachedInput: cached,
-                cacheWrite: writes,
-                output: output,
-                reasoning: reasoning
-            ),
-            rawSchemaVersion: "opencode-message-tokens-v1"
+            counters: priced.counters,
+            rawSchemaVersion: "opencode-message-tokens-v1",
+            mediaUsage: priced.media
         )
     }
 

@@ -9,6 +9,13 @@ enum StableHash {
 }
 
 enum LocalUsageValue {
+    static func exactCount(_ value: Any?, floor: Bool = false) -> Int64? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite, n.doubleValue >= 0, n.doubleValue < Double(Int64.max),
+              floor || n.doubleValue.rounded(.down) == n.doubleValue else { return nil }
+        return n.int64Value
+    }
+
     static func string(_ value: Any?) -> String? {
         guard let value = value as? String else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)

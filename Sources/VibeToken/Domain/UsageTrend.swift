@@ -61,7 +61,7 @@ struct UsageTrendSeries: Equatable, Sendable {
 struct UsageTrendPoint: Equatable, Identifiable, Sendable {
     let bucketStart: Date
     let totalTokens: Int64
-    let estimatedCost: MoneyAmount?
+    let estimatedCosts: [MoneyAmount]
     let isCostComplete: Bool
 
     var id: Date { bucketStart }
@@ -76,27 +76,14 @@ enum UsageTrendBuilder {
             let totalTokens = bucket.modelSnapshots.reduce(Int64(0)) {
                 saturatingAdd($0, $1.totalTokens)
             }
-            let estimates = bucket.modelSnapshots.compactMap {
-                costEstimator.estimate(for: $0)?.amount
-            }
-            let estimatedCost = sum(estimates)
+            let coverage = costEstimator.estimateKnown(for: bucket.modelSnapshots)
             return UsageTrendPoint(
                 bucketStart: bucket.bucketStart,
                 totalTokens: totalTokens,
-                estimatedCost: estimatedCost,
-                isCostComplete: bucket.modelSnapshots.isEmpty
-                    || estimates.count == bucket.modelSnapshots.count
+                estimatedCosts: coverage?.amounts ?? [],
+                isCostComplete: bucket.modelSnapshots.isEmpty || coverage?.isComplete == true
             )
         }
-    }
-
-    private static func sum(_ amounts: [MoneyAmount]) -> MoneyAmount? {
-        guard let currencyCode = amounts.first?.currencyCode else { return nil }
-        let total = amounts.reduce(Int64(0)) { partial, amount in
-            guard amount.currencyCode == currencyCode else { return partial }
-            return saturatingAdd(partial, amount.micros)
-        }
-        return MoneyAmount(micros: total, currencyCode: currencyCode)
     }
 
     private static func saturatingAdd(_ left: Int64, _ right: Int64) -> Int64 {

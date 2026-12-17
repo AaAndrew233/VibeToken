@@ -1,6 +1,13 @@
 import Foundation
 
 enum DeepSeekPricing {
+    case direct, ark
+
+    static let schedule: [String: Self] = [
+        "deepseek-flash": .direct, "deepseek-v4-pro": .direct,
+        "deepseek-v4-1-flash-261214": .ark, "deepseek-v4-1-flash-economy-261214": .ark
+    ]
+
     private static let utc: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -13,18 +20,41 @@ enum DeepSeekPricing {
         2027: [101...103, 205...213, 403...405, 501...505, 609...609, 915...915, 1001...1007]
     ]
 
-    static func multiplier(at date: Date) -> Int64? {
-        let parts = utc.dateComponents([.year, .month, .day, .weekday, .hour], from: date)
+    func multiplier(at date: Date) -> Int64? {
+        let parts = Self.utc.dateComponents([.year, .month, .day, .weekday, .hour], from: date)
         guard let hour = parts.hour, let weekday = parts.weekday,
               let month = parts.month, let day = parts.day, let year = parts.year else { return nil }
         guard (2...6).contains(weekday), (1..<4).contains(hour) || (6..<10).contains(hour) else { return 1 }
+        // 方舟按北京时间周一至周五计峰值，未列直连线路的节假日例外。
+        if self == .ark { return 2 }
         // 未收录的年份不能确定工作日是否为节假日，避免把未知价格算成峰值。
-        guard let dates = holidays[year] else { return nil }
+        guard let dates = Self.holidays[year] else { return nil }
         return dates.contains { $0.contains(month * 100 + day) } ? 1 : 2
     }
 }
 
 extension PricingCatalog {
+    // 国内线路按发布日北京时间零点估算起点，单位为每百万 Token 的微元。
+    static func chinaRouteRules() -> [ModelPricingRule] {
+        let start = Date(timeIntervalSince1970: 1_797_350_400) // 2026-12-16 00:00 +08
+        let turbo = rate(1_500_000, 7_500_000, 150_000)
+        let flash = rate(1_000_000, 4_000_000, 20_000)
+        return [
+            rule("vanchin/deepseek-v4.1-flash-1214", 2_000_000, 8_000_000, 40_000,
+                 effectiveFrom: start, currencyCode: "CNY"),
+            rule("doubao-seed-evolving", 3_000_000, 15_000_000, 150_000,
+                 effectiveFrom: start, currencyCode: "CNY"),
+            rule("doubao-seed-2-2-turbo-261215", 3_000_000, 15_000_000, 150_000,
+                 tiers: ["flex": turbo, "batch": turbo], effectiveFrom: start, currencyCode: "CNY"),
+            rule("coze-2-2-turbo-261215", 3_000_000, 15_000_000, 150_000,
+                 tiers: ["flex": turbo, "batch": turbo], effectiveFrom: start, currencyCode: "CNY"),
+            rule("deepseek-v4-1-flash-261214", 1_000_000, 4_000_000, 20_000,
+                 tiers: ["flex": flash, "batch": flash], effectiveFrom: start, currencyCode: "CNY"),
+            rule("deepseek-v4-1-flash-economy-261214", 800_000, 3_200_000, 16_000,
+                 effectiveFrom: start, currencyCode: "CNY")
+        ]
+    }
+
     // OpenCode Console 的公开线路，不是上游厂商的通用别名。V4.1 Flash 采用核价日的促销价，未公布截止日。
     static let openCodeRules = [
         rule("opencode/gpt-5.3-codex-spark", 1_750_000, 14_000_000, 175_000),
@@ -50,6 +80,8 @@ extension PricingCatalog {
     // 与主表统一：每百万文本 Token 的微美元，顺序为输入、输出、缓存命中、缓存写入。
     static func additionalTextRules() -> [ModelPricingRule] {
         let deepSeekStart = Date(timeIntervalSince1970: 1_786_896_000) // 2026-08-16 16:00 UTC
+        // Meta Model API 于 2026-12-16 08:00 PST 移除 Contributor，不会转为 Standard。
+        let contributorEnd = Date(timeIntervalSince1970: 1_797_436_800)
         return [
             grokRule("grok-4.7", rate(2_000_000, 6_000_000, 500_000)),
             grokRule("grok-4.6", rate(2_000_000, 6_000_000, 500_000)),
@@ -103,8 +135,8 @@ extension PricingCatalog {
             rule("muse-spark-1.3", 1_250_000, 4_250_000, 150_000),
             rule("muse-spark-1.2", 1_250_000, 4_250_000, 150_000),
             rule("muse-spark-1.1", 1_250_000, 4_250_000, 150_000),
-            rule("muse-spark-1.3-contributor", 100_000, 200_000, 2_000),
-            rule("muse-spark-1.2-contributor", 100_000, 200_000, 2_000),
+            rule("muse-spark-1.3-contributor", 100_000, 200_000, 2_000, effectiveUntil: contributorEnd),
+            rule("muse-spark-1.2-contributor", 100_000, 200_000, 2_000, effectiveUntil: contributorEnd),
             rule("muse-wonder-1.0", 4_000_000, 20_000_000, 200_000),
             rule("muse-ember-1.1", 70_000, 350_000, 2_000)
         ]

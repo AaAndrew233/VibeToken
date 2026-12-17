@@ -8,6 +8,7 @@ struct LocalUsageEvent: Equatable, Sendable {
     let occurredAt: Date
     let counters: TokenUsageCounters
     let rawSchemaVersion: String
+    var mediaUsage: MediaUsage? = nil
 }
 
 struct LocalFileCheckpoint: Equatable, Sendable {

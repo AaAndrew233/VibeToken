@@ -1,5 +1,16 @@
 import Foundation
 
+// Token 均为已有计数的子集，输入不含缓存；两种时长互斥。nil 代表没有完整明细。
+struct MediaUsage: Equatable, Sendable {
+    var audioInput: Int64 = 0
+    var cachedAudioInput: Int64 = 0
+    var visualInput: Int64 = 0
+    var cachedVisualInput: Int64 = 0
+    var audioOutput: Int64 = 0
+    var audioSeconds: Int64 = 0
+    var audioVideoSeconds: Int64 = 0
+}
+
 struct TokenUsageSnapshot: Equatable, Sendable {
     let source: String
     let model: String?
@@ -14,6 +25,7 @@ struct TokenUsageSnapshot: Equatable, Sendable {
     let recordedAt: Date
     let accuracy: UsageAccuracy
     let pricingContext: PricingContext
+    let mediaUsage: MediaUsage?
 
     init(
         source: String,
@@ -28,7 +40,8 @@ struct TokenUsageSnapshot: Equatable, Sendable {
         recordedAt: Date,
         accuracy: UsageAccuracy,
         pricingContext: PricingContext = .short,
-        longCacheWriteTokens: Int64 = 0
+        longCacheWriteTokens: Int64 = 0,
+        mediaUsage: MediaUsage? = nil
     ) {
         self.source = source
         self.model = model
@@ -43,6 +56,7 @@ struct TokenUsageSnapshot: Equatable, Sendable {
         self.recordedAt = recordedAt
         self.accuracy = accuracy
         self.pricingContext = pricingContext
+        self.mediaUsage = mediaUsage
     }
 
     static let empty = TokenUsageSnapshot(

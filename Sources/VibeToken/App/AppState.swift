@@ -7,7 +7,8 @@ final class AppState {
     let cloudQuotas: CloudQuotaMonitor
     private(set) var snapshot: TokenUsageSnapshot?
     private(set) var currentSessionSnapshot: TokenUsageSnapshot?
-    private(set) var estimatedCost: MoneyAmount?
+    private(set) var estimatedCosts: [MoneyAmount] = []
+    var chartCurrency = "USD"
     private(set) var costCoveragePercentage: Decimal?
     private(set) var isCostEstimateComplete = false
     private(set) var sessionCount = 0
@@ -87,7 +88,7 @@ final class AppState {
     @ObservationIgnored private var sub2APIPendingRecoveryRefreshAt: Date?
     @ObservationIgnored private var isSub2APIVisualFixture = false
     @ObservationIgnored private var hasAttemptedSub2APIRestore = false
-    @ObservationIgnored var onMenuBarSummaryChange: ((Int64?, MoneyAmount?, Locale) -> Void)?
+    @ObservationIgnored var onMenuBarSummaryChange: ((Int64?, [MoneyAmount], Locale) -> Void)?
     @ObservationIgnored var onDockIconModeChange: ((DockIconMode) -> Void)?
 
     private static let languageKey = "appLanguage"
@@ -370,8 +371,14 @@ final class AppState {
     }
 
     func estimatedCostText() -> String {
-        guard let estimatedCost else { return "--" }
-        return MoneyFormatter.string(estimatedCost, locale: displayLocale)
+        MoneyFormatter.string(estimatedCosts, locale: displayLocale)
+    }
+
+    func emptyChartText(_ metric: UsageDistributionMetric) -> String {
+        guard metric == .cost else { return text(.noData) }
+        guard let amount = estimatedCosts.first(where: { $0.currencyCode == chartCurrency }),
+              amount.micros == 0 else { return text(.noPricedCost) }
+        return MoneyFormatter.string(amount, locale: displayLocale)
     }
 
     func costCoverageText() -> String? {
@@ -894,33 +901,34 @@ final class AppState {
             )
             modelDistribution = aggregation.modelSnapshots.map { snapshot in
                 let pricingSnapshots = pricingSnapshotsByModel[snapshot.model ?? ""] ?? [snapshot]
-                let estimate = costEstimator.estimate(for: pricingSnapshots)
+                let coverage = costEstimator.estimateKnown(for: pricingSnapshots)
                 return UsageDistributionItem(
                     id: snapshot.model ?? "unknown-model",
                     displayName: displayName(forModel: snapshot.model),
                     totalTokens: snapshot.totalTokens,
-                    estimatedCost: estimate,
-                    isCostComplete: estimate != nil
+                    estimatedCosts: coverage?.amounts ?? [],
+                    isCostComplete: coverage?.isComplete == true
                 )
             }
             toolDistribution = aggregation.sourceBreakdowns.map { breakdown in
                 let pricingSnapshots = pricingSnapshotsBySource[breakdown.sourceIdentifier]
                     ?? breakdown.modelSnapshots
-                let estimates = pricingSnapshots.compactMap {
-                    costEstimator.estimate(for: $0)?.amount
-                }
+                let coverage = costEstimator.estimateKnown(for: pricingSnapshots)
                 return UsageDistributionItem(
                     id: breakdown.sourceIdentifier,
                     displayName: breakdown.displayName,
                     totalTokens: breakdown.modelSnapshots.reduce(0) {
                         saturatingAdd($0, $1.totalTokens)
                     },
-                    estimatedCost: sum(estimates),
-                    isCostComplete: estimates.count == pricingSnapshots.count
+                    estimatedCosts: coverage?.amounts ?? [],
+                    isCostComplete: coverage?.isComplete == true
                 )
             }
             let costCoverage = costEstimator.estimateKnown(for: aggregation.pricingSnapshots)
-            estimatedCost = costCoverage?.amount
+            estimatedCosts = costCoverage?.amounts ?? []
+            if !estimatedCosts.contains(where: { $0.currencyCode == chartCurrency }) {
+                chartCurrency = estimatedCosts.first?.currencyCode ?? "USD"
+            }
             costCoveragePercentage = costCoverage?.coveragePercentage
             isCostEstimateComplete = costCoverage?.isComplete ?? false
             trendGranularity = trend.granularity
@@ -952,15 +960,6 @@ final class AppState {
         return model
     }
 
-    private func sum(_ amounts: [MoneyAmount]) -> MoneyAmount? {
-        guard let currencyCode = amounts.first?.currencyCode else { return nil }
-        var total: Int64 = 0
-        for amount in amounts where amount.currencyCode == currencyCode {
-            total = saturatingAdd(total, amount.micros)
-        }
-        return MoneyAmount(micros: total, currencyCode: currencyCode)
-    }
-
     private func saturatingAdd(_ left: Int64, _ right: Int64) -> Int64 {
         let (value, overflow) = left.addingReportingOverflow(right)
         return overflow ? Int64.max : value
@@ -969,7 +968,7 @@ final class AppState {
     private func updateMenuBarText() {
         onMenuBarSummaryChange?(
             snapshot?.totalTokens,
-            estimatedCost,
+            estimatedCosts,
             displayLocale
         )
     }

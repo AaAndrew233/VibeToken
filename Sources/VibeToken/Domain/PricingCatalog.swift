@@ -53,8 +53,8 @@ struct PricingCatalog: Sendable {
         }
 
         let effectiveRate: TokenPriceRate
-        if canonicalModel == "deepseek-flash" || canonicalModel == "deepseek-v4-pro" {
-            guard let multiplier = DeepSeekPricing.multiplier(at: date) else { return nil }
+        if tier == nil, let schedule = DeepSeekPricing.schedule[canonicalModel] {
+            guard let multiplier = schedule.multiplier(at: date) else { return nil }
             effectiveRate = rate.scaled(by: multiplier)
         } else {
             effectiveRate = rate
@@ -63,7 +63,8 @@ struct PricingCatalog: Sendable {
             canonicalModel: canonicalModel,
             tier: tier,
             rate: effectiveRate,
-            catalogVersion: version
+            catalogVersion: version,
+            currencyCode: rule.currencyCode
         )
     }
 
@@ -85,6 +86,11 @@ struct PricingCatalog: Sendable {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if openCodeModelIDs.contains(trimmed) { return trimmed }
         guard let separator = trimmed.lastIndex(of: "/") else { return trimmed }
+        // 万擎是百炼的独立报价线路。即使有外层 provider 或服务档位，也不能按裸 ID 回退到直连价。
+        if let route = trimmed.range(of: "vanchin/", options: .backwards),
+           route.lowerBound == trimmed.startIndex || trimmed[trimmed.index(before: route.lowerBound)] == "/" {
+            return String(trimmed[route.lowerBound...])
+        }
         return String(trimmed[trimmed.index(after: separator)...])
     }
 }
@@ -97,14 +103,16 @@ extension PricingCatalog {
     private static let solPromotionEnd = Date(timeIntervalSince1970: 1_795_996_800) // 2026-11-30
 
     static let officialAPI = PricingCatalog(
-        version: "official-api-2026-12-16-v8",
-        verifiedAt: Date(timeIntervalSince1970: 1_797_379_200),
+        version: "official-api-2026-12-17-v9",
+        verifiedAt: Date(timeIntervalSince1970: 1_797_465_600),
         sourceURLs: [
             "https://developers.openai.com/api/docs/pricing/",
             "https://developers.openai.com/api/docs/guides/background/",
             "https://platform.claude.com/docs/en/about-claude/pricing",
             "https://platform.claude.com/docs/en/build-with-claude/fast-mode",
             "https://aistudio.google.com/docs/pricing",
+            "https://aistudio.google.com/docs/live-api/live-interactions",
+            "https://aistudio.google.com/api-reference/interactions-api",
             "https://antigravity.google/docs/cli/headless/",
             "https://opencode.ai/docs/console/models/",
             "https://docs.grok.com/developers/pricing",
@@ -114,9 +122,16 @@ extension PricingCatalog {
             "https://mimo.mi.com/docs/en-US/price/pay-as-you-go.md",
             "https://docs.z.ai/guides/overview/pricing",
             "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+            "https://help.aliyun.com/zh/model-studio/model-pricing",
+            "https://help.aliyun.com/zh/model-studio/context-cache",
+            "https://help.aliyun.com/zh/model-studio/newly-released-models",
+            "https://console.volcengine.com/ark/region:cn-beijing/docs/model-pricing",
+            "https://docs.volcengine.com/docs/ark/chat-api",
+            "https://console.volcengine.com/ark/region:cn-beijing/docs/model-release-announcement",
             "https://docs.mistral.ai/inference/pricing",
             "https://aws.amazon.com/products/ergo/pricing/",
-            "https://dev.meta.ai/products/meta-model-api"
+            "https://dev.meta.ai/products/meta-model-api",
+            "https://dev.meta.ai/help/policies-and-privacy/contributor-tier"
         ],
         rules: [
             // OpenAI / Codex. GPT-6.3 Astra verified 2026-12-14; cache writes use the 30m column.
@@ -329,7 +344,7 @@ extension PricingCatalog {
             claudeRule("claude-sonnet-4", rate(3_000_000, 15_000_000, 300_000, 3_750_000)),
             claudeRule("claude-haiku-4-5", rate(1_000_000, 5_000_000, 100_000, 1_250_000)),
             claudeRule("claude-haiku-3-5", rate(800_000, 4_000_000, 80_000, 1_000_000))
-        ] + geminiRules() + additionalTextRules() + openCodeRules,
+        ] + geminiRules() + additionalTextRules() + openCodeRules + chinaRouteRules(),
         aliases: [
             "gpt-6": "gpt-6-astra",
             "gpt-5.4-2026-03-05": "gpt-5.4",
@@ -423,7 +438,8 @@ extension PricingCatalog {
         longContextRate: TokenPriceRate? = nil,
         longContextTierRates: [String: TokenPriceRate] = [:],
         effectiveFrom: Date? = nil,
-        effectiveUntil: Date? = nil
+        effectiveUntil: Date? = nil,
+        currencyCode: String = "USD"
     ) -> ModelPricingRule {
         ModelPricingRule(
             canonicalModel: model,
@@ -432,7 +448,8 @@ extension PricingCatalog {
             tierRates: tiers,
             longContextTierRates: longContextTierRates,
             effectiveFrom: effectiveFrom,
-            effectiveUntil: effectiveUntil
+            effectiveUntil: effectiveUntil,
+            currencyCode: currencyCode
         )
     }
 
@@ -528,8 +545,9 @@ extension PricingCatalog {
 }
 
 private extension PricingCatalog {
-    // 仅计文本。重定向只改变生效后的计价规则，不改变原始模型名。
+    // 文本基础价；Live 的媒体分项见 MatchedModelPricing.mediaRate。重定向不改变原始模型名。
     static func geminiRules() -> [ModelPricingRule] {
+        let liveStart = Date(timeIntervalSince1970: 1_797_379_200) // 2026-12-16 UTC
         let october = Date(timeIntervalSince1970: 1_791_417_600) // 2026-10-08
         let december = Date(timeIntervalSince1970: 1_796_083_200) // 2026-12-01
         let flashChange = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01
@@ -538,6 +556,8 @@ private extension PricingCatalog {
                          "flex": rate(150_000, 1_250_000, 20_000),
                          "priority": rate(540_000, 4_500_000, 50_000)]
         var rules = [
+            rule("gemini-live-1", 750_000, 4_500_000, 37_500, effectiveFrom: liveStart),
+            rule("gemini-live-duplex-1", 1_500_000, 7_500_000, 75_000, effectiveFrom: liveStart),
             rule("gemini-3-5-flash", 1_500_000, 9_000_000, 150_000, effectiveUntil: october),
             rule("gemini-3-5-flash-lite", 300_000, 2_500_000, 30_000, tiers: liteTiers),
             rule("gemini-3-1-pro-preview", 2_000_000, 12_000_000, 200_000,

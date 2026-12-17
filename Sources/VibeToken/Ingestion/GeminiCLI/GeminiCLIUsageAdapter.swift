@@ -101,12 +101,12 @@ actor GeminiCLIUsageAdapter: UsageSourceAdapter {
             if project == nil, let directories = record["directories"] as? [Any] {
                 project = Self.projectName(from: directories)
             }
-            if LocalUsageValue.string(record["type"]) != nil
+            if record["event_type"] != nil || LocalUsageValue.string(record["type"]) != nil
                 || LocalUsageValue.string(record["role"]) != nil {
                 messages.append((record, offset))
             }
         }
-        return makeEvents(
+        return Self.makeEvents(
             messages: messages,
             project: project,
             sessionIdentifier: sessionIdentifier(for: fileURL)
@@ -123,36 +123,55 @@ actor GeminiCLIUsageAdapter: UsageSourceAdapter {
         let messages = rawMessages.enumerated().compactMap { index, value in
             LocalUsageValue.dictionary(value).map { ($0, UInt64(index)) }
         }
-        return makeEvents(
+        return Self.makeEvents(
             messages: messages,
             project: Self.projectName(from: record["directories"] as? [Any]),
             sessionIdentifier: sessionIdentifier(for: fileURL)
         )
     }
 
-    private func makeEvents(
+    static func makeEvents(
         messages: [(record: [String: Any], offset: UInt64)],
         project: String?,
         sessionIdentifier: String
     ) -> [LocalUsageEvent] {
         messages.compactMap { message, offset in
-            guard Self.role(of: message) == "assistant",
+            let interaction = LocalUsageValue.dictionary(message["interaction"])
+            let event = LocalUsageValue.string(message["event_type"]) ?? LocalUsageValue.string(message["type"])
+            var record = message
+            if let interaction {
+                record["model"] = interaction["model"] ?? message["model"]
+                record["usage"] = interaction["usage"] ?? message["usage"]
+            }
+            let model = pricingModel(from: record)
+            let live = GeminiLiveUsage(model: model)
+            let terminal = event == "interaction.completed" || event == "interaction.cancelled"
+            let delta = event == "usage_update"
+            guard (terminal && live == .duplex) || (delta && live == .live)
+                    || (!terminal && !delta && event != "interaction.status_update" && role(of: message) == "assistant"),
                   let occurredAt = LocalUsageValue.date(message["timestamp"])
-                    ?? LocalUsageValue.date(message["createTime"]),
-                  let counters = Self.counters(from: message) else {
+                    ?? LocalUsageValue.date(message["createTime"]) ?? LocalUsageValue.date(interaction?["updated"]),
+                  let counters = counters(from: record) else {
                 return nil
             }
-            let messageIdentity = LocalUsageValue.string(message["id"])
-                ?? LocalUsageValue.string(message["uuid"])
-                ?? String(offset)
+            let identity: String
+            if live == .duplex, let id = LocalUsageValue.string(message["interaction_id"])
+                ?? LocalUsageValue.string(interaction?["id"]) {
+                identity = "duplex:" + StableHash.string(id)
+            } else {
+                let messageID = LocalUsageValue.string(message["id"]) ?? LocalUsageValue.string(message["uuid"])
+                let id = delta ? LocalUsageValue.string(message["event_id"]) ?? messageID : messageID
+                identity = sessionIdentifier + ":" + (id ?? String(offset))
+            }
             return LocalUsageEvent(
-                idempotencyKey: "\(sourceIdentifier):\(sessionIdentifier):\(messageIdentity)",
+                idempotencyKey: "gemini-cli:" + identity,
                 sessionIdentifier: sessionIdentifier,
-                model: Self.pricingModel(from: message),
+                model: model,
                 projectLabel: project,
                 occurredAt: occurredAt,
                 counters: counters,
-                rawSchemaVersion: "gemini-cli-message-usage-v1"
+                rawSchemaVersion: "gemini-cli-message-usage-v1",
+                mediaUsage: live?.media(from: record, counters: counters)
             )
         }
     }
@@ -270,12 +289,15 @@ actor GeminiCLIUsageAdapter: UsageSourceAdapter {
         guard tokens != nil || metadata != nil else { return nil }
         // 两种记录可能并存，按字段补缺，避免漏掉只在元数据中出现的思考或工具输入。
         let usage = metadata ?? [:]
-        let prompt = LocalUsageValue.count(tokens?["input"] ?? usage["promptTokenCount"] ?? usage["input_tokens"])
-        let cached = min(prompt, LocalUsageValue.count(tokens?["cached"] ?? usage["cachedContentTokenCount"]))
-        let tool = LocalUsageValue.count(tokens?["tool"] ?? usage["toolUsePromptTokenCount"])
-        let reasoning = LocalUsageValue.count(tokens?["thoughts"] ?? usage["thoughtsTokenCount"])
+        let prompt = LocalUsageValue.count(tokens?["input"] ?? usage["promptTokenCount"]
+            ?? usage["total_input_tokens"] ?? usage["input_tokens"])
+        let cached = min(prompt, LocalUsageValue.count(tokens?["cached"] ?? usage["cachedContentTokenCount"]
+            ?? usage["total_cached_tokens"]))
+        let tool = LocalUsageValue.count(tokens?["tool"] ?? usage["toolUsePromptTokenCount"] ?? usage["total_tool_use_tokens"])
+        let reasoning = LocalUsageValue.count(tokens?["thoughts"] ?? usage["thoughtsTokenCount"] ?? usage["total_thought_tokens"])
         // Gemini CLI 的 output 就是 candidatesTokenCount，不含 thoughts；兼容字段 output_tokens 才含推理。
-        let candidates = tokens?["output"] ?? usage["candidatesTokenCount"]
+        let candidates = tokens?["output"] ?? usage["candidatesTokenCount"] ?? usage["responseTokenCount"]
+            ?? usage["total_output_tokens"]
         let output = candidates.map { LocalUsageValue.count($0) }
             ?? max(0, LocalUsageValue.count(usage["output_tokens"]) - reasoning)
         return LocalUsageValue.counters(

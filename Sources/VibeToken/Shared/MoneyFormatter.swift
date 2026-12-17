@@ -6,6 +6,11 @@ struct MoneyAmount: Equatable, Sendable {
 }
 
 enum MoneyFormatter {
+    static func string(_ amounts: [MoneyAmount], locale: Locale) -> String {
+        guard !amounts.isEmpty else { return "--" }
+        return amounts.map { string($0, locale: locale) }.joined(separator: " · ")
+    }
+
     static func string(_ amount: MoneyAmount, locale: Locale = Locale(identifier: "zh_CN")) -> String {
         let decimal = Decimal(amount.micros) / Decimal(1_000_000)
         let absoluteDecimal = abs(decimal)
@@ -23,6 +28,8 @@ enum MoneyFormatter {
         formatter.currencyCode = amount.currencyCode
         if amount.currencyCode == "USD" {
             formatter.currencySymbol = "$"
+        } else if amount.currencyCode == "CNY" {
+            formatter.currencySymbol = "¥"
         }
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2

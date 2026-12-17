@@ -6,6 +6,8 @@ import XCTest
 @testable import VibeToken
 
 private struct SampleQuotaUsage: DashboardUsageReading {
+    var modelIDs = ["gpt-6.3-astra", "vanchin/deepseek-v4.1-flash-1214"]
+
     func ingestRecentSessions(now: Date) async throws {}
     func currentSnapshot() async throws -> TokenUsageSnapshot? { nil }
     func aggregate(range: UsageTimeRange, now: Date) async throws -> UsageAggregation {
@@ -13,7 +15,15 @@ private struct SampleQuotaUsage: DashboardUsageReading {
             source: "fixture", model: nil, sessionIdentifier: "sample", inputTokens: 100000, cachedInputTokens: 0,
             cacheWriteTokens: 0, outputTokens: 28400, reasoningTokens: 0, totalTokens: 128400, recordedAt: now,
             accuracy: .exact)
-        return .init(snapshot: snapshot, modelSnapshots: [], sourceBreakdowns: [], sessionCount: 1)
+        let models = modelIDs.map { model in
+            TokenUsageSnapshot(
+                source: "fixture", model: model, sessionIdentifier: "sample", inputTokens: 50000, cachedInputTokens: 0,
+                cacheWriteTokens: 0, outputTokens: 14200, reasoningTokens: 0, totalTokens: 64200,
+                recordedAt: Date(timeIntervalSince1970: 1_797_465_600), accuracy: .exact)
+        }
+        return .init(snapshot: snapshot, modelSnapshots: models, sourceBreakdowns: [
+            .init(sourceIdentifier: "fixture", displayName: "OpenCode", modelSnapshots: models)
+        ], sessionCount: 1)
     }
     func trend(range: UsageTimeRange, now: Date, calendar: Calendar) async throws -> UsageTrendSeries { .empty }
     func watchTargets(now: Date) async -> UsageWatchTargets { .empty }
@@ -49,7 +59,8 @@ private struct SampleQuotaUsage: DashboardUsageReading {
 
 @MainActor
 final class QuotaDashboardRenderTests: XCTestCase {
-    private func makeRelayState(root: URL, loader: any Sub2APIHTTPDataLoading) throws -> AppState {
+    private func makeRelayState(root: URL, loader: any Sub2APIHTTPDataLoading,
+                                usage: SampleQuotaUsage = SampleQuotaUsage()) throws -> AppState {
         let store = FileSub2APISessionStore(supportDirectory: root)
         let connection = FileSub2APIConnectionStore(supportDirectory: root)
         try store.save(.init(accessToken: "fixture", refreshToken: nil, expiresAt: nil))
@@ -59,9 +70,30 @@ final class QuotaDashboardRenderTests: XCTestCase {
             connectionStore: connection, capacityConfigurationStore: FileSub2APICapacityConfigurationStore(supportDirectory: root),
             pageSize: 20, maximumPages: 1, staleAfter: 3600, minimumRefreshInterval: 30, usageRefreshInterval: 60,
             usageReadbackAttempts: 1)
-        return AppState(ingestionCoordinator: SampleQuotaUsage(), sub2APIPoolMonitor: monitor,
+        return AppState(ingestionCoordinator: usage, sub2APIPoolMonitor: monitor,
                              refreshInterval: .seconds(60), sub2APIRefreshInterval: .seconds(60), fileEventDebounceMilliseconds: 100,
                              costEstimator: CostEstimator(catalog: .officialAPI))
+    }
+
+    func testRefreshFallsBackToAvailableCurrencyAndSeparatesZeroFromMissingRates() async throws {
+        for isFree in [true, false] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let models = isFree ? ["glm-4.7-flash", "glm-4.5-flash"] : ["unknown-a", "unknown-b"]
+            let state = try makeRelayState(root: root, loader: CodexFixtureLoader(),
+                                           usage: SampleQuotaUsage(modelIDs: models))
+            defer { state.stopMonitoring() }
+            state.chartCurrency = "CNY"
+            _ = await state.refresh()
+            XCTAssertEqual(state.chartCurrency, "USD")
+            if isFree {
+                XCTAssertEqual(state.estimatedCosts, [MoneyAmount(micros: 0, currencyCode: "USD")])
+                XCTAssertEqual(state.emptyChartText(.cost), state.estimatedCostText())
+            } else {
+                XCTAssertTrue(state.estimatedCosts.isEmpty)
+                XCTAssertEqual(state.emptyChartText(.cost), state.text(.noPricedCost))
+            }
+        }
     }
 
     func testCodexTimeoutKeepsPreviousQuotaAndTimeUntilVerifiedOrDisconnected() async throws {
@@ -195,6 +227,16 @@ final class QuotaDashboardRenderTests: XCTestCase {
         state.installSub2APIVisualTestFixture()
         let ok = await state.refresh()
         XCTAssertTrue(ok)
+        XCTAssertEqual(state.estimatedCosts.map(\.currencyCode), ["USD", "CNY"])
+        XCTAssertEqual(state.estimatedCosts.map(\.micros), [968_000, 213_600])
+        XCTAssertEqual(state.toolDistribution.first?.estimatedCosts, state.estimatedCosts)
+        for currency in ["USD", "CNY"] {
+            state.chartCurrency = currency
+            let slices = UsageDistributionBuilder.slices(from: state.modelDistribution, metric: .cost,
+                                                          otherLabel: "Other", currencyCode: state.chartCurrency)
+            XCTAssertEqual(slices.map(\.value), currency == "USD" ? [968_000] : [213_600])
+            XCTAssertEqual(state.snapshot?.totalTokens, 128400)
+        }
         // Even if a reader reports a local Codex profile, only the relay supplies its quota row.
         XCTAssertFalse(state.agentQuotas.contains { $0.id == "codex" })
         XCTAssertEqual(state.agentQuotaCount, 12)

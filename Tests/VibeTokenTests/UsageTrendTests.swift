@@ -97,7 +97,7 @@ final class UsageTrendTests: XCTestCase {
         XCTAssertEqual(series.buckets.count, 3)
         XCTAssertEqual(series.buckets.map(\.modelSnapshots.count), [2, 0, 1])
         XCTAssertEqual(points.map(\.totalTokens), [2_000_000, 0, 200_000])
-        XCTAssertEqual(points.map { $0.estimatedCost?.micros }, [14_000_000, nil, 1_000_000])
+        XCTAssertEqual(points.map { $0.estimatedCosts.first?.micros }, [14_000_000, nil, 1_000_000])
         XCTAssertTrue(points.allSatisfy(\.isCostComplete))
     }
 

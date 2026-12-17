@@ -4,6 +4,27 @@ import XCTest
 @testable import VibeToken
 
 final class OpenCodeUsageAdapterTests: XCTestCase {
+    func testConsoleProviderAcceptsArkRawUsageBeforeCheckingTotals() throws {
+        let record = """
+            {"time":{"created":1797379200000},"modelID":"doubao-seed-2-2-turbo-261215","tokens":{
+             "prompt_tokens":80,"completion_tokens":10,"prompt_tokens_details":{
+              "cached_tokens":30,"audio_tokens":20,"audio_cached_tokens":5}}}
+            """
+        let event = try XCTUnwrap(OpenCodeUsageAdapter.event(
+            fromJSONData: Data(record.utf8), fallbackSessionIdentifier: "test", fallbackMessageIdentifier: nil
+        ))
+        XCTAssertEqual(event.counters.totalTokens, 90)
+        XCTAssertEqual(event.counters.cachedInputTokens, 30)
+        XCTAssertEqual(event.mediaUsage, MediaUsage(audioInput: 15, cachedAudioInput: 5))
+        let partial = record.replacingOccurrences(of: #","audio_cached_tokens":5"#, with: "")
+        let unpriced = try XCTUnwrap(OpenCodeUsageAdapter.event(
+            fromJSONData: Data(partial.utf8), fallbackSessionIdentifier: "test", fallbackMessageIdentifier: nil
+        ))
+        XCTAssertEqual(unpriced.counters.totalTokens, 90)
+        XCTAssertEqual(unpriced.model, "doubao-seed-2-2-turbo-261215-unpriced")
+        XCTAssertNil(unpriced.mediaUsage)
+    }
+
     func testConsoleProviderIsRequiredForRoutePricesAndCacheWritesCountOnce() throws {
         func event(_ provider: String, _ model: String, _ tier: String) throws -> LocalUsageEvent {
             let record = #"{"time":{"created":1797379200000},"providerID":"\#(provider)","modelID":"\#(model)","service_tier":"\#(tier)","tokens":{"input":10,"output":5,"cache":{"read":4,"write":3}}}"#

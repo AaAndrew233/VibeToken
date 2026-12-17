@@ -32,7 +32,7 @@ final class FormatterTests: XCTestCase {
     func testMenuBarSummaryShowsCompactTokensAndEstimatedCost() {
         let value = MenuBarSummaryFormatter.string(
             tokens: 123_456_789,
-            estimatedCost: MoneyAmount(micros: 12_860_000, currencyCode: "CNY"),
+            estimatedCost: [MoneyAmount(micros: 12_860_000, currencyCode: "CNY")],
             locale: Locale(identifier: "zh_CN")
         )
 
@@ -44,7 +44,7 @@ final class FormatterTests: XCTestCase {
     func testMenuBarSummaryUsesPlaceholderUntilPricingIsAvailable() {
         let value = MenuBarSummaryFormatter.string(
             tokens: 123_456_789,
-            estimatedCost: nil,
+            estimatedCost: [],
             locale: Locale(identifier: "zh_CN")
         )
 

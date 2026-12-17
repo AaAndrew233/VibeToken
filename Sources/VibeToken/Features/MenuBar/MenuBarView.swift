@@ -1,6 +1,21 @@
 import Charts
 import SwiftUI
 
+struct CostCurrencyPicker: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        if state.estimatedCosts.count > 1 {
+            Picker(state.language.quotaText("计价币种", "Currency"), selection: $state.chartCurrency) {
+                ForEach(state.estimatedCosts, id: \.currencyCode) { cost in
+                    Text(cost.currencyCode).tag(cost.currencyCode)
+                }
+            }
+            .labelsHidden().controlSize(.small).fixedSize()
+        }
+    }
+}
+
 struct MenuBarView: View {
     @Bindable var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -60,6 +75,10 @@ struct MenuBarView: View {
         }
         .onChange(of: distributionMetric) {
             highlightedDistributionKey = nil
+        }
+        .onChange(of: state.chartCurrency) {
+            highlightedDistributionKey = nil
+            hoveredTrendPoint = nil
         }
         .overlay {
             if showingSub2APIConnection {
@@ -205,6 +224,7 @@ struct MenuBarView: View {
                     .foregroundStyle(QuotaInk.muted)
                 Text(state.estimatedCostText())
                     .font(InkType.data)
+                    .lineLimit(1).minimumScaleFactor(0.75)
                 Spacer()
                 if let coverage = state.costCoverageText() {
                     Text(coverage)
@@ -255,6 +275,7 @@ struct MenuBarView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 Spacer()
+                if trendMetric == .cost { CostCurrencyPicker(state: state) }
                 Picker("", selection: $trendMetric) {
                     Text(state.text(.tokensMetric)).tag(UsageDistributionMetric.tokens)
                     Text(state.text(.costMetric)).tag(UsageDistributionMetric.cost)
@@ -265,7 +286,7 @@ struct MenuBarView: View {
             }
 
             if state.trendPoints.isEmpty || maximumTrendValue == 0 {
-                Text(trendMetric == .cost ? state.text(.noPricedCost) : state.text(.noData))
+                Text(state.emptyChartText(trendMetric))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
@@ -404,7 +425,8 @@ struct MenuBarView: View {
             from: items,
             metric: distributionMetric,
             otherLabel: state.text(.other),
-            visibleItemLimit: 4
+            visibleItemLimit: 4,
+            currencyCode: state.chartCurrency
         )
         let total = slices.reduce(Int64(0)) { partial, slice in
             saturatingAdd(partial, slice.value)
@@ -418,6 +440,7 @@ struct MenuBarView: View {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 12)
+                if distributionMetric == .cost { CostCurrencyPicker(state: state) }
                 Picker("", selection: $distributionMetric) {
                     Text(state.text(.tokensMetric)).tag(UsageDistributionMetric.tokens)
                     Text(state.text(.costMetric)).tag(UsageDistributionMetric.cost)
@@ -428,7 +451,7 @@ struct MenuBarView: View {
             }
 
             if slices.isEmpty {
-                Text(distributionMetric == .cost ? state.text(.noPricedCost) : state.text(.noData))
+                Text(state.emptyChartText(distributionMetric))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 104, alignment: .center)
@@ -740,7 +763,7 @@ struct MenuBarView: View {
             TokenFormatter.string(value, locale: tokenLocale)
         case .cost:
             MoneyFormatter.string(
-                MoneyAmount(micros: value, currencyCode: "USD"),
+                MoneyAmount(micros: value, currencyCode: state.chartCurrency),
                 locale: tokenLocale
             )
         }
@@ -753,7 +776,7 @@ struct MenuBarView: View {
     }
 
     private var maximumTrendValue: Int64 {
-        max(1, state.trendPoints.map(trendValue).max() ?? 0)
+        state.trendPoints.map(trendValue).max() ?? 0
     }
 
     private var trendColor: Color {
@@ -765,7 +788,7 @@ struct MenuBarView: View {
         case .tokens:
             point.totalTokens
         case .cost:
-            point.estimatedCost?.micros ?? 0
+            point.estimatedCosts.first { $0.currencyCode == state.chartCurrency }?.micros ?? 0
         }
     }
 
@@ -774,7 +797,8 @@ struct MenuBarView: View {
         case .tokens:
             return TokenFormatter.string(point.totalTokens, locale: tokenLocale)
         case .cost:
-            guard let estimatedCost = point.estimatedCost else { return "--" }
+            guard let estimatedCost = point.estimatedCosts.first(where: { $0.currencyCode == state.chartCurrency })
+            else { return "--" }
             return MoneyFormatter.string(estimatedCost, locale: tokenLocale)
         }
     }
@@ -803,11 +827,9 @@ struct MenuBarView: View {
     private func compactTrendAxisValue(_ value: Int64) -> String {
         let numericValue = Double(max(0, value))
         if trendMetric == .cost {
-            let dollars = numericValue / 1_000_000
-            if dollars >= 1_000 {
-                return "$\(compactDecimal(dollars / 1_000))K"
-            }
-            return "$\(compactDecimal(dollars))"
+            let symbol = state.chartCurrency == "CNY" ? "¥" : "$"
+            let amount = numericValue / 1_000_000
+            return symbol + (amount >= 1_000 ? compactDecimal(amount / 1_000) + "K" : compactDecimal(amount))
         }
         return TokenFormatter.string(max(0, value), locale: tokenLocale)
     }

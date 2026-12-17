@@ -3,6 +3,93 @@ import XCTest
 @testable import VibeToken
 
 final class GeminiCLIUsageAdapterTests: XCTestCase {
+    private func liveEvents(_ records: [[String: Any]]) -> [LocalUsageEvent] {
+        GeminiCLIUsageAdapter.makeEvents(messages: records.enumerated().map { ($0.element, UInt64($0.offset)) },
+                                         project: nil, sessionIdentifier: "fixture")
+    }
+
+    private var duplex: [String: Any] {
+        ["event_type": "interaction.completed", "timestamp": "2026-12-16T00:01:00Z",
+         "interaction": ["model": "gemini-live-duplex-1", "id": "fixture",
+                         "usage": ["total_audio_seconds": 60.7, "total_audio_video_seconds": 20.2,
+                                   "total_input_tokens": 1_200, "total_cached_tokens": 200,
+                                   "total_output_tokens": 100, "total_thought_tokens": 100]]]
+    }
+
+    func testGeminiLiveDeltasHaveExclusiveCategoriesAndUniqueKeys() throws {
+        var record: [String: Any] = [
+            "model": "models/gemini-live-1", "event_type": "usage_update", "event_id": "first",
+            "timestamp": "2026-12-16T00:00:00Z",
+            "usage": ["total_input_tokens": 600, "total_cached_tokens": 50,
+                      "total_output_tokens": 50, "total_thought_tokens": 5, "total_tool_use_tokens": 5,
+                      "input_tokens_by_modality": [["modality": "text", "tokens": 100],
+                                                   ["modality": "audio", "tokens": 200],
+                                                   ["modality": "video", "tokens": 300]],
+                      "cached_tokens_by_modality": [["modality": "audio", "tokens": 40],
+                                                    ["modality": "video", "tokens": 10]],
+                      "tool_use_tokens_by_modality": [["modality": "text", "tokens": 5]],
+                      "output_tokens_by_modality": [["modality": "audio", "tokens": 50]]]
+        ]
+        let first = try XCTUnwrap(liveEvents([record]).first)
+        XCTAssertEqual(first.counters.totalTokens, 660)
+        XCTAssertEqual(first.counters.inputTokens, 555)
+        XCTAssertEqual(first.mediaUsage, MediaUsage(audioInput: 160, cachedAudioInput: 40, visualInput: 290,
+                                                    cachedVisualInput: 10, audioOutput: 50))
+        record["event_id"] = "second"
+        XCTAssertNotEqual(first.idempotencyKey, liveEvents([record]).first?.idempotencyKey)
+        record["event_type"] = "interaction.completed"
+        XCTAssertTrue(liveEvents([record]).isEmpty)
+    }
+
+    func testGeminiDuplexIgnoresRunningTotalsAndDeduplicatesTerminalEvents() throws {
+        var status = duplex
+        status["event_type"] = "interaction.status_update"
+        var cancelled = duplex
+        cancelled["event_type"] = "interaction.cancelled"
+        let rows = liveEvents([status, duplex, cancelled])
+        XCTAssertEqual(rows.count, 2)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.mediaUsage, MediaUsage(audioSeconds: 60, audioVideoSeconds: 20))
+        XCTAssertEqual(row.counters.totalTokens, 1_400)
+        XCTAssertEqual(row.idempotencyKey, rows.last?.idempotencyKey)
+    }
+
+    func testGeminiLiveMissingOrInvalidBreakdownStaysUnpriced() throws {
+        let record: [String: Any] = ["type": "gemini", "model": "gemini-live-1", "timestamp": "2026-12-16T10:00:00Z"]
+        var usage: [String: Any] = ["promptTokenCount": 10, "responseTokenCount": 15,
+                                    "promptTokensDetails": [["modality": "TEXT", "tokenCount": 10]]]
+        func parse() throws -> LocalUsageEvent {
+            try XCTUnwrap(liveEvents([record.merging(["usageMetadata": usage]) { _, b in b }]).first)
+        }
+        XCTAssertEqual(try parse().counters.totalTokens, 25)
+        XCTAssertNil(try parse().mediaUsage)
+        usage["responseTokensDetails"] = [["modality": "AUDIO", "tokenCount": 15]]
+        XCTAssertEqual(try parse().mediaUsage?.audioOutput, 15)
+        usage["cachedContentTokenCount"] = 5
+        XCTAssertNil(try parse().mediaUsage)
+        usage["cacheTokensDetails"] = [["modality": "AUDIO", "tokenCount": 5]]
+        XCTAssertNil(try parse().mediaUsage)
+        usage["cacheTokensDetails"] = [["modality": "TEXT", "tokenCount": 4]]
+        XCTAssertNil(try parse().mediaUsage)
+    }
+
+    func testGeminiDuplexRejectsIncompleteTimesOrMediaAlreadyCountedAsTokens() throws {
+        var usage: [String: Any] = ["promptTokenCount": 10, "responseTokenCount": 0, "total_audio_seconds": 30]
+        func parse() throws -> LocalUsageEvent {
+            try XCTUnwrap(liveEvents([["type": "gemini", "model": "gemini-live-duplex-1",
+                                       "timestamp": "2026-12-16T10:00:00Z", "usageMetadata": usage]]).first)
+        }
+        XCTAssertNil(try parse().mediaUsage)
+        usage["total_audio_video_seconds"] = false
+        XCTAssertNil(try parse().mediaUsage)
+        usage["total_audio_video_seconds"] = 0
+        XCTAssertEqual(try parse().mediaUsage?.audioSeconds, 30)
+        usage["promptTokensDetails"] = [["modality": "AUDIO", "tokenCount": 10]]
+        XCTAssertNil(try parse().mediaUsage)
+        usage["promptTokensDetails"] = [["modality": "TEXT", "tokenCount": 9]]
+        XCTAssertNil(try parse().mediaUsage)
+    }
+
     func testGeminiUsesResponseModelAndServiceTier() throws {
         let model = try XCTUnwrap(GeminiCLIUsageAdapter.pricingModel(from: [
             "model": "auto", "modelVersion": "gemini-4-carbon", "serviceTier": "standard",

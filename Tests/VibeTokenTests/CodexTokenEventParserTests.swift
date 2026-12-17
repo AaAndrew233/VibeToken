@@ -79,7 +79,7 @@ final class CodexTokenEventParserTests: XCTestCase {
                 recordedAt: event.occurredAt, accuracy: .exact
             )
         }
-        XCTAssertEqual(CostEstimator(catalog: .officialAPI).estimateKnown(for: requests)?.amount.micros, 40_000)
+        XCTAssertEqual(CostEstimator(catalog: .officialAPI).estimateKnown(for: requests)?.amounts.first?.micros, 40_000)
     }
 
     func testNewModelUsageFlowsIntoPricingWithoutAnIngestionAllowlist() throws {
@@ -108,7 +108,7 @@ final class CodexTokenEventParserTests: XCTestCase {
         XCTAssertEqual(snapshot.reasoningTokens, 200)
         XCTAssertEqual(snapshot.longCacheWriteTokens, splitWrites ? 40 : 0)
         let estimate = try XCTUnwrap(CostEstimator(catalog: .officialAPI).estimateKnown(for: [snapshot]), model)
-        XCTAssertEqual(estimate.amount.micros, splitWrites ? 24_040 : 23_640)
+        XCTAssertEqual(estimate.amounts.first?.micros, splitWrites ? 24_040 : 23_640)
         XCTAssertEqual(estimate.totalTokens, 1_500)
         XCTAssertEqual(estimate.coveragePercentage, 100)
     }

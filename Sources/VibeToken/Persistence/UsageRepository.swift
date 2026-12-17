@@ -353,8 +353,10 @@ struct UsageRepository: Sendable {
                     idempotency_key, conversation_id, occurred_at, model_id,
                     input_tokens, cached_input_tokens, cache_write_tokens,
                     output_tokens, reasoning_tokens, total_tokens,
-                    accuracy, raw_schema_version, long_cache_write_tokens
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    accuracy, raw_schema_version, long_cache_write_tokens,
+                    audio_input_tokens, cached_audio_input_tokens, visual_input_tokens,
+                    cached_visual_input_tokens, audio_output_tokens, audio_seconds, audio_video_seconds
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(idempotency_key) DO UPDATE SET
                     conversation_id = excluded.conversation_id,
                     occurred_at = excluded.occurred_at,
@@ -363,6 +365,13 @@ struct UsageRepository: Sendable {
                     cached_input_tokens = excluded.cached_input_tokens,
                     cache_write_tokens = excluded.cache_write_tokens,
                     long_cache_write_tokens = excluded.long_cache_write_tokens,
+                    audio_input_tokens = excluded.audio_input_tokens,
+                    cached_audio_input_tokens = excluded.cached_audio_input_tokens,
+                    visual_input_tokens = excluded.visual_input_tokens,
+                    cached_visual_input_tokens = excluded.cached_visual_input_tokens,
+                    audio_output_tokens = excluded.audio_output_tokens,
+                    audio_seconds = excluded.audio_seconds,
+                    audio_video_seconds = excluded.audio_video_seconds,
                     output_tokens = excluded.output_tokens,
                     reasoning_tokens = excluded.reasoning_tokens,
                     total_tokens = excluded.total_tokens,
@@ -395,7 +404,14 @@ struct UsageRepository: Sendable {
                     event.counters.totalTokens,
                     accuracy.rawValue,
                     event.rawSchemaVersion,
-                    event.counters.longCacheWriteTokens
+                    event.counters.longCacheWriteTokens,
+                    event.mediaUsage?.audioInput,
+                    event.mediaUsage?.cachedAudioInput,
+                    event.mediaUsage?.visualInput,
+                    event.mediaUsage?.cachedVisualInput,
+                    event.mediaUsage?.audioOutput,
+                    event.mediaUsage?.audioSeconds,
+                    event.mediaUsage?.audioVideoSeconds
                 ])
             }
 
@@ -516,6 +532,28 @@ struct UsageRepository: Sendable {
             """
     }
 
+    // 明细整组写入或整组留空，分组隔离缺失明细的事件，避免 SUM 忽略 NULL 后误计。
+    private static let mediaSumsSQL = """
+        audio_input_tokens IS NOT NULL AS has_media,
+        SUM(audio_input_tokens) AS audio_input_tokens,
+        SUM(cached_audio_input_tokens) AS cached_audio_input_tokens,
+        SUM(visual_input_tokens) AS visual_input_tokens,
+        SUM(cached_visual_input_tokens) AS cached_visual_input_tokens,
+        SUM(audio_output_tokens) AS audio_output_tokens,
+        SUM(audio_seconds) AS audio_seconds,
+        SUM(audio_video_seconds) AS audio_video_seconds
+        """
+
+    private static func mediaUsage(_ row: Row) -> MediaUsage? {
+        guard row["has_media"] as Bool else { return nil }
+        return MediaUsage(
+            audioInput: row["audio_input_tokens"], cachedAudioInput: row["cached_audio_input_tokens"],
+            visualInput: row["visual_input_tokens"], cachedVisualInput: row["cached_visual_input_tokens"],
+            audioOutput: row["audio_output_tokens"], audioSeconds: row["audio_seconds"],
+            audioVideoSeconds: row["audio_video_seconds"]
+        )
+    }
+
     func aggregate(source: String?, from startDate: Date, through endDate: Date) throws -> UsageAggregation {
         try database.writer.read { database in
             let rows = try Row.fetchAll(
@@ -525,6 +563,7 @@ struct UsageRepository: Sendable {
                            usage_sources.display_name AS source_display_name,
                            usage_events.model_id AS model_id,
                            \(Self.pricingContextSQL) AS pricing_context,
+                           \(Self.mediaSumsSQL),
                            SUM(input_tokens) AS input_tokens,
                            SUM(cached_input_tokens) AS cached_input_tokens,
                            SUM(cache_write_tokens) AS cache_write_tokens,
@@ -548,7 +587,7 @@ struct UsageRepository: Sendable {
                     WHERE (? IS NULL OR conversations.source_id = ?)
                       AND occurred_at >= ? AND occurred_at <= ?
                     GROUP BY conversations.source_id, usage_sources.display_name,
-                             usage_events.model_id, pricing_context,
+                             usage_events.model_id, pricing_context, has_media,
                              \(Self.pricingPeriodSQL(from: startDate, through: endDate))
                     ORDER BY total_tokens DESC, conversations.source_id,
                              usage_events.model_id, pricing_context
@@ -582,7 +621,7 @@ struct UsageRepository: Sendable {
                     recordedAt: row["recorded_at"],
                     accuracy: Self.accuracy(row["accuracy"]),
                     pricingContext: PricingContext(rawValue: row["pricing_context"]) ?? .short,
-                    longCacheWriteTokens: row["long_cache_write_tokens"]
+                    longCacheWriteTokens: row["long_cache_write_tokens"], mediaUsage: Self.mediaUsage(row)
                 )
             }
             let sourceModelSnapshots = Dictionary(grouping: pricingSnapshots, by: \.source)
@@ -686,6 +725,7 @@ struct UsageRepository: Sendable {
                     SELECT buckets.bucket_index AS bucket_index,
                            usage_events.model_id AS model_id,
                            \(Self.pricingContextSQL) AS pricing_context,
+                           \(Self.mediaSumsSQL),
                            SUM(input_tokens) AS input_tokens,
                            SUM(cached_input_tokens) AS cached_input_tokens,
                            SUM(cache_write_tokens) AS cache_write_tokens,
@@ -712,7 +752,7 @@ struct UsageRepository: Sendable {
                      )
                     JOIN conversations ON conversations.id = usage_events.conversation_id
                     WHERE (? IS NULL OR conversations.source_id = ?)
-                    GROUP BY buckets.bucket_index, usage_events.model_id, pricing_context,
+                    GROUP BY buckets.bucket_index, usage_events.model_id, pricing_context, has_media,
                              \(Self.pricingPeriodSQL(from: start, through: end))
                     ORDER BY buckets.bucket_index, total_tokens DESC,
                              usage_events.model_id, pricing_context
@@ -738,7 +778,7 @@ struct UsageRepository: Sendable {
                         recordedAt: row["recorded_at"],
                         accuracy: Self.accuracy(row["accuracy"]),
                         pricingContext: PricingContext(rawValue: row["pricing_context"]) ?? .short,
-                        longCacheWriteTokens: row["long_cache_write_tokens"]
+                        longCacheWriteTokens: row["long_cache_write_tokens"], mediaUsage: Self.mediaUsage(row)
                     )
                 }
                 return UsageTrendBucket(
