@@ -14,18 +14,18 @@
 
 ![深色模式下的额度驾驶舱，显示 Codex 和 Antigravity 中转池、Colab 计算单元、Gemini API 赠金及各 Agent 的重置时间](docs/screenshots/dashboard-zh.png)
 
-<p align="center"><sub>当前 main 分支的实际界面，使用虚构账号和示例用量。已发布的预览版可能缺少部分功能。</sub></p>
+<p align="center"><sub>VibeToken 驾驶舱实际界面，使用虚构账号和示例用量。</sub></p>
 
 ## 安装
 
 **macOS 14 及以上 · Apple 芯片 · 简体中文 / English**
 
 1. 从 [GitHub Releases](https://github.com/AaAndrew233/VibeToken/releases/latest) 下载 `macos-arm64.zip` 和同版本的 `SHA256SUMS.txt`，核对校验值后解压。
-2. 将 `VibeToken.app` 拖入「应用程序」并打开。当前的 [v0.1.10 预览版](https://github.com/AaAndrew233/VibeToken/releases/tag/v0.1.10) 使用本地签名，未经 Apple 公证，首次启动时 macOS 可能显示安全提示。
+2. 将 `VibeToken.app` 拖入「应用程序」并打开。当前的 [v0.1.11 预览版](https://github.com/AaAndrew233/VibeToken/releases/tag/v0.1.11) 使用本地签名，未经 Apple 公证，首次启动时 macOS 可能显示安全提示。
 3. 点击菜单栏中的 VibeToken。应用会自动查找支持的工具，无需选择日志目录，也无需连接中转服务就能查看本地用量。
 
 <details>
-<summary><strong>想使用截图中的新版驾驶舱？从源码构建</strong></summary>
+<summary><strong>从源码构建（可选）</strong></summary>
 
 需要 Xcode 16 或 Swift 6 命令行工具。以下命令在新目录中构建本地签名的应用：
 
@@ -139,14 +139,18 @@ VibeToken 可以统计 **22 种编程工具**的用量。只有能提供额度�
 
 ## 如何理解费用
 
-**预估费用是同等用量按 API 价格折算的金额，不是订阅账单。** 应用会分开核算输入、缓存读写、输出与推理。未匹配价格的模型仍统计 Token，并提示费用覆盖不完整或暂无定价。更新价格或别名后，刷新即可按已有字段重新估算。旧记录缺失的档位、线路和 Token 明细不能靠刷新补回，需从包含这些信息的原始记录重新采集。
+**预估费用是同等用量按 API 价格折算的金额，不是订阅账单。** 美元与人民币分别汇总，菜单栏同时显示两笔金额（例如 `$0.97 · ¥0.21`）。费用趋势与分布可切换币种；不查询汇率，不合并不同币种，切换不影响 Token 总数。
+
+应用会分开核算输入、缓存读写、输出与推理。未匹配价格的模型仍统计 Token，并提示费用覆盖不完整或暂无定价。更新价格或别名后，刷新即可按已有字段重新估算。旧记录缺失的档位、线路和 Token 明细不能靠刷新补回，需从包含这些信息的原始记录重新采集。
 
 <details>
 <summary><strong>模型、上下文分档和估算边界</strong></summary>
 
-截至 2026 年 12 月 16 日，[主价格表](Sources/VibeToken/Domain/PricingCatalog.swift)收录了 GPT-6.3 Astra、Claude 5.5、Fable / Mythos、Gemini 4 等文本模型。[扩展价格表](Sources/VibeToken/Domain/AdditionalTextPricing.swift)还覆盖部分 Grok、DeepSeek、MiniMax、Kimi、MiMo、Qwen、GLM、Mistral、Amazon Ergo、Meta Muse 模型和 OpenCode Console 线路。各厂商的价格来源列在主表中。
+截至 2026 年 12 月 17 日，[主价格表](Sources/VibeToken/Domain/PricingCatalog.swift)收录了 GPT-6.3 Astra、Claude 5.5、Fable / Mythos、Gemini 4 等文本模型。[扩展价格表](Sources/VibeToken/Domain/AdditionalTextPricing.swift)还覆盖部分 Grok、DeepSeek、MiniMax、Kimi、MiMo、Qwen、GLM、Mistral、Amazon Ergo、Meta Muse 模型和 OpenCode Console 线路。各厂商的价格来源列在主表中。
 
-- **调价前后分开算。** 总览和趋势按请求发生时间应用已收录的调价、优惠和模型重定向规则，分开统计不同计费档位。只公布日期时按 UTC 零点切换。DeepSeek 分时价从 2026 年 8 月 16 日 16:00 UTC 起生效，节假日表覆盖到 2027 年底；无法确认是否为节假日的高峰时段不报价。
+- **调价前后分开算。** 总览和趋势按请求发生时间应用已收录的调价、优惠和模型重定向规则，分开统计不同计费档位。除下列国内线路外，只公布日期时按 UTC 零点估算。Meta Muse Spark 1.2 / 1.3 的 Contributor 线路自 2026 年 12 月 16 日 16:00 UTC 起停止计价，保留此前价格。DeepSeek 直连分时价从 2026 年 8 月 16 日 16:00 UTC 起生效，节假日表覆盖到 2027 年底；无法确认是否为节假日的高峰时段不报价。
+- **人民币线路。** 从 2026 年 12 月 16 日北京时间零点起估算百炼万擎 `vanchin/deepseek-v4.1-flash-1214`，以及火山方舟 Seed Evolving、Seed / Coze 2.2 Turbo、DeepSeek V4.1 Flash 标准和经济版。方舟 Flash 在线标准与经济版在北京时间周一至周五 09:00–12:00、14:00–18:00 按峰值计价。仅支持有报价的低优和批量组合。OpenCode、OpenClaw 记录包含音频明细时单独计算方舟音频；音频与缓存重叠不明时不报价。
+- **Gemini Live。** 仅使用 Gemini CLI 本地记录里已有的明细。`gemini-live-1` 按文本、音频和图像/视频 Token 分计；`gemini-live-duplex-1` 使用最终上报的纯音频秒数、音视频秒数和后台推理用量。不从会话总时长推断，也不另加日志未反映的最低时长费。缺少必要明细时只统计可识别的 Token。升级只增加可空计数列，不回填旧记录，不保存媒体内容。
 - **长上下文按单次请求判断。** 输入包括缓存读写。Haiku 5.5 超过 100,000、Grok 4 系列达到 200,000、Gemini 3.1 Pro Preview 超过 200,000、GPT-6 系列超过 272,000、MiniMax M3 超过 512,000 Token 时进入长上下文档。
 - **缓存写入不重复计数。** 有时长明细时，Codex 区分 30 分钟和 12 小时，Claude Code 区分 5 分钟和 1 小时。旧记录或日志缺少时长时按短时估算，刷新无法还原缺失的明细。
 - **只匹配已知档位。** Codex 优先使用本次请求上报的 `service_tier`，没有时才参考本轮或同模型的线程设置。Claude 的 `speed` 与 Priority 分开识别。仅符合条件且明确为 Standard 的后台请求应用 2 小时或 8 小时折扣。没有对应报价的档位不套用标准价。

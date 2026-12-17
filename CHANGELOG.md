@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-17
+
 ### Added
 
+- Track USD and CNY independently in the menu bar, overview, trends and breakdowns. No exchange-rate requests or conversion.
+- Add selected Bailian and Volcengine Ark rates, including supported Flex/Batch, audio and peak-hour pricing. End Meta Muse Contributor pricing at retirement while preserving historical estimates.
+- Estimate Gemini Live 1 by modality and Live Duplex 1 by reported seconds and thinking tokens when local records are complete. The local index adds optional counters without rewriting existing usage.
 - Expanded the bundled text pricing catalog with selected Grok, DeepSeek, MiniMax, Kimi, MiMo, Qwen, GLM, Mistral, Amazon Ergo and Meta Muse models, including DeepSeek peak and off-peak pricing.
 - Recognize more GPT, Claude, Gemini and Antigravity model identifiers and service tiers. Apply scheduled Gemini Flash and Gemini 4 cache-write price changes without a network request.
 - Discover Antigravity relay accounts on macOS and show per-account model-group quotas and resets in the dashboard, menu bar and account sheet. Older Sub2API servers can report per-model balances instead.

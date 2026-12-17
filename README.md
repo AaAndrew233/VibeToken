@@ -14,18 +14,18 @@
 
 ![Dark quota dashboard with Codex and Antigravity pools, Colab compute units, Gemini API grants and reset times by agent](docs/screenshots/dashboard.png)
 
-<p align="center"><sub>Actual interface from the main branch with fictional accounts and sample usage. The downloadable preview may not include all features shown.</sub></p>
+<p align="center"><sub>VibeToken dashboard with fictional accounts and sample usage.</sub></p>
 
 ## Install
 
 **macOS 14 or later · Apple silicon · English and Simplified Chinese**
 
 1. Download the `macos-arm64.zip` archive and matching `SHA256SUMS.txt` from [GitHub Releases](https://github.com/AaAndrew233/VibeToken/releases/latest). Check the archive’s SHA-256 digest before unzipping.
-2. Drag `VibeToken.app` to Applications and open it. The [v0.1.10 preview](https://github.com/AaAndrew233/VibeToken/releases/tag/v0.1.10) is ad hoc signed and not notarized by Apple. macOS may show a security warning on first launch.
+2. Drag `VibeToken.app` to Applications and open it. The [v0.1.11 preview](https://github.com/AaAndrew233/VibeToken/releases/tag/v0.1.11) is ad hoc signed and not notarized by Apple. macOS may show a security warning on first launch.
 3. Click VibeToken in the menu bar. It discovers supported tools automatically. Local usage tracking needs neither a folder picker nor a relay account.
 
 <details>
-<summary><strong>Build the dashboard shown above from source</strong></summary>
+<summary><strong>Build from source (optional)</strong></summary>
 
 Use Xcode 16 or the Swift 6 command-line tools. These commands build an ad hoc signed app in a new checkout:
 
@@ -139,14 +139,18 @@ Connect your own Sub2API service with an administrator account under **Relay Cap
 
 ## What the cost means
 
-**Estimated cost is the API equivalent of recorded usage, not your subscription bill.** VibeToken prices input, cache reads and writes, output and reasoning separately. Unpriced models still count toward tokens. If pricing is partial or unavailable, the app says so. Refresh applies new prices and aliases to existing records. Missing tiers, routes or token details require reprocessing source records that contain them.
+**Estimated cost is the API equivalent of recorded usage, not your subscription bill.** The menu bar shows USD and CNY separately (e.g. `$0.97 · ¥0.21`). Switch currencies in cost trends and breakdowns without changing token totals. There is no exchange-rate lookup or cross-currency addition.
+
+VibeToken prices input, cache reads and writes, output and reasoning separately. Unpriced models still count toward tokens. If pricing is partial or unavailable, the app says so. Refresh applies new prices and aliases to existing records. Missing tiers, routes or token details require reprocessing source records that contain them.
 
 <details>
 <summary><strong>Models, context thresholds and limits of the estimate</strong></summary>
 
-As of December 16, 2026, the [main catalog](Sources/VibeToken/Domain/PricingCatalog.swift) includes text rates for GPT-6.3 Astra, Claude 5.5, Fable / Mythos, Gemini 4 and earlier models. The [extended catalog](Sources/VibeToken/Domain/AdditionalTextPricing.swift) covers selected Grok, DeepSeek, MiniMax, Kimi, MiMo, Qwen, GLM, Mistral, Amazon Ergo and Meta Muse models and OpenCode Console routes. The main catalog lists the pricing sources for each provider.
+As of December 17, 2026, the [main catalog](Sources/VibeToken/Domain/PricingCatalog.swift) includes text rates for GPT-6.3 Astra, Claude 5.5, Fable / Mythos, Gemini 4 and earlier models. The [extended catalog](Sources/VibeToken/Domain/AdditionalTextPricing.swift) covers selected Grok, DeepSeek, MiniMax, Kimi, MiMo, Qwen, GLM, Mistral, Amazon Ergo and Meta Muse models and OpenCode Console routes. The main catalog lists the pricing sources for each provider.
 
-- **Rate changes.** Overview and trends separate service tiers and apply documented price changes, promotions and redirects by request time. Date-only changes use midnight UTC. DeepSeek time-of-day rates start at 16:00 UTC on August 16, 2026. The holiday calendar runs through 2027. Potential peak hours outside that calendar stay unpriced.
+- **Rate changes.** Overview and trends separate service tiers and apply documented price changes, promotions and redirects by request time. Date-only changes use midnight UTC except for the China routes below. Meta Muse Spark 1.2 and 1.3 Contributor retain historical prices but are unpriced from 16:00 UTC on December 16, 2026. Direct DeepSeek time-of-day rates start at 16:00 UTC on August 16, 2026. The holiday calendar runs through 2027. Potential peak hours outside that calendar stay unpriced.
+- **CNY routes.** Estimates start at midnight Beijing time on December 16, 2026 for Bailian `vanchin/deepseek-v4.1-flash-1214` and Volcengine Ark Seed Evolving, Seed / Coze 2.2 Turbo and DeepSeek V4.1 Flash standard and economy. Ark Flash online standard and economy peak hours are 09:00–12:00 and 14:00–18:00 Beijing time, Monday to Friday. Only published Flex and Batch combinations are priced. OpenCode and OpenClaw records with Ark audio details use audio rates; ambiguous audio/cache overlap stays unpriced.
+- **Gemini Live.** Only existing Gemini CLI records with adequate detail are priced. `gemini-live-1` separates text, audio and image/video tokens. `gemini-live-duplex-1` uses final audio-only and audio/video seconds plus background thinking usage. No duration is inferred or minimum added beyond reported figures. Incomplete records still contribute known tokens. Upgrades add nullable counters without backfilling old rows or storing media.
 - **Context length.** Thresholds apply to each prompt, including cache reads and writes. Long rates start above 100,000 tokens for Haiku 5.5, at 200,000 for Grok 4 models, above 200,000 for Gemini 3.1 Pro Preview, above 272,000 for GPT-6 models and above 512,000 for MiniMax M3.
 - **Cache writes.** Each token counts once. When the logs report durations, Codex distinguishes 30-minute and 12-hour writes, and Claude Code distinguishes 5-minute and 1-hour writes. Older records or logs without durations use the shorter rate. Refresh cannot recover missing details.
 - **Service tiers.** Codex uses the reported `service_tier` first, then the turn or same-model thread setting. Claude’s `speed` is distinct from Priority. Only eligible background requests explicitly marked Standard get 2-hour or 8-hour discounts. Unsupported tiers stay unpriced.
