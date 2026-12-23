@@ -21,7 +21,7 @@
 **macOS 14 及以上 · Apple 芯片 · 简体中文 / English**
 
 1. 从 [GitHub Releases](https://github.com/AaAndrew233/VibeToken/releases/latest) 下载 `macos-arm64.zip` 和同版本的 `SHA256SUMS.txt`，核对校验值后解压。
-2. 将 `VibeToken.app` 拖入「应用程序」并打开。当前的 [v0.1.11 预览版](https://github.com/AaAndrew233/VibeToken/releases/tag/v0.1.11) 使用本地签名，未经 Apple 公证，首次启动时 macOS 可能显示安全提示。
+2. 将 `VibeToken.app` 拖入「应用程序」并打开。当前的 [v0.1.12 预览版](https://github.com/AaAndrew233/VibeToken/releases/tag/v0.1.12) 使用本地签名，未经 Apple 公证，首次启动时 macOS 可能显示安全提示。
 3. 点击菜单栏中的 VibeToken。应用会自动查找支持的工具，无需选择日志目录，也无需连接中转服务就能查看本地用量。
 
 <details>
@@ -146,13 +146,17 @@ VibeToken 可以统计 **22 种编程工具**的用量。只有能提供额度�
 <details>
 <summary><strong>模型、上下文分档和估算边界</strong></summary>
 
-截至 2026 年 12 月 17 日，[主价格表](Sources/VibeToken/Domain/PricingCatalog.swift)收录了 GPT-6.3 Astra、Claude 5.5、Fable / Mythos、Gemini 4 等文本模型。[扩展价格表](Sources/VibeToken/Domain/AdditionalTextPricing.swift)还覆盖部分 Grok、DeepSeek、MiniMax、Kimi、MiMo、Qwen、GLM、Mistral、Amazon Ergo、Meta Muse 模型和 OpenCode Console 线路。各厂商的价格来源列在主表中。
+截至 2026 年 12 月 23 日，[主价格表](Sources/VibeToken/Domain/PricingCatalog.swift)收录了 GPT-6.3 Astra、Claude Opus / Sonnet 5.6、Fable / Mythos、Gemini 4 等模型。[扩展价格表](Sources/VibeToken/Domain/AdditionalTextPricing.swift)覆盖部分 Grok、DeepSeek、MiniMax、Kimi、MiMo、Qwen、GLM、Mistral、Amazon Ergo、Meta Muse 模型及指定线路。各厂商的价格来源列在主表中。
+
+- **模型与线路。** OpenClaw 优先采用明确返回的模型，不根据 `auto`、`opus` 或 `sonnet` 猜版本。Opus 5.6 的 Fast 价仅用于明确标记 `google-vertex-anthropic` 的记录。Gemini Decision 2 只计输入；混有输出或缓存用量时暂不估价。
+- **Kimi。** K3.2 Flash 从 12 月 21 日起估算 API 等价费用，`moonshotai-cn` 和 `kimi-code-plan-cn` 以人民币计，其余按美元基准估算。另支持 K2.6、K2.7 Code 及其 Highspeed 版。
+- **独立线路。** 百炼 DeepSeek V4.1 Flash 区分 `alibaba-cn`（人民币）和 `alibaba`（新加坡国际版，美元），按请求时间计算峰谷价。不带日期的别名从北京时间 12 月 22 日 10:00 起匹配 1214。Hyper 的 GLM-5.4 和 DeepSeek 1214 标准版、经济版从 12 月 23 日核价日起估算。Venice 的 DeepSeek 1214 Unrestricted 于 12 月 23 日 20:00 UTC 结束半价。
 
 - **调价前后分开算。** 总览和趋势按请求发生时间应用已收录的调价、优惠和模型重定向规则，分开统计不同计费档位。除下列国内线路外，只公布日期时按 UTC 零点估算。Meta Muse Spark 1.2 / 1.3 的 Contributor 线路自 2026 年 12 月 16 日 16:00 UTC 起停止计价，保留此前价格。DeepSeek 直连分时价从 2026 年 8 月 16 日 16:00 UTC 起生效，节假日表覆盖到 2027 年底；无法确认是否为节假日的高峰时段不报价。
 - **人民币线路。** 从 2026 年 12 月 16 日北京时间零点起估算百炼万擎 `vanchin/deepseek-v4.1-flash-1214`，以及火山方舟 Seed Evolving、Seed / Coze 2.2 Turbo、DeepSeek V4.1 Flash 标准和经济版。方舟 Flash 在线标准与经济版在北京时间周一至周五 09:00–12:00、14:00–18:00 按峰值计价。仅支持有报价的低优和批量组合。OpenCode、OpenClaw 记录包含音频明细时单独计算方舟音频；音频与缓存重叠不明时不报价。
 - **Gemini Live。** 仅使用 Gemini CLI 本地记录里已有的明细。`gemini-live-1` 按文本、音频和图像/视频 Token 分计；`gemini-live-duplex-1` 使用最终上报的纯音频秒数、音视频秒数和后台推理用量。不从会话总时长推断，也不另加日志未反映的最低时长费。缺少必要明细时只统计可识别的 Token。升级只增加可空计数列，不回填旧记录，不保存媒体内容。
 - **长上下文按单次请求判断。** 输入包括缓存读写。Haiku 5.5 超过 100,000、Grok 4 系列达到 200,000、Gemini 3.1 Pro Preview 超过 200,000、GPT-6 系列超过 272,000、MiniMax M3 超过 512,000 Token 时进入长上下文档。
-- **缓存写入不重复计数。** 有时长明细时，Codex 区分 30 分钟和 12 小时，Claude Code 区分 5 分钟和 1 小时。旧记录或日志缺少时长时按短时估算，刷新无法还原缺失的明细。
+- **缓存写入不重复计数。** 有时长明细时，Codex 区分 30 分钟和 12 小时，Claude Code 和 Kimi K3 系列区分 5 分钟和 1 小时。缺失时长时按短时估算。旧索引中已经并入普通输入的写入量无法通过刷新拆分。
 - **只匹配已知档位。** Codex 优先使用本次请求上报的 `service_tier`，没有时才参考本轮或同模型的线程设置。Claude 的 `speed` 与 Priority 分开识别。仅符合条件且明确为 Standard 的后台请求应用 2 小时或 8 小时折扣。没有对应报价的档位不套用标准价。
 - **Gemini 与 Antigravity。** Gemini CLI 的可见输出、思考和工具输入分别计入一次。Antigravity 导出记录优先使用实际响应模型；已确认的推理强度别名不等于加速档位，单凭 Auto 不推测上游模型。
 - **OpenCode Console。** 仅明确标记为 `opencode` 的对应线路使用专属价。Muse Ember 1.0 单次输入超过 200,000 Token 时按长上下文计费。DeepSeek V4.1 Flash 普通线路使用核价时的促销价，截止日期未公布。

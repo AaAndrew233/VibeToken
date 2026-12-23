@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-23
+
+### Added
+
+- Price Claude Opus and Sonnet 5.6, input-only Gemini Decision 2, Kimi K3.2 Flash, Kimi K2.6 / K2.7 Code and selected GLM vision models. Keep unsupported tiers unpriced.
+- Separate Bailian, Hyper and Venice rates from upstream DeepSeek and GLM rates. Apply peak hours and the Venice promotion cutoff by request time.
+
+### Fixed
+
+- Preserve known provider IDs for route-specific USD and CNY estimates. Prefer the reported response model in OpenClaw when available.
+- Count Kimi cache writes separately from ordinary input and distinguish 5-minute and 1-hour writes where reported. This does not rewrite older usage records.
+- Keep valid Gemini Decision 2 input priced in both totals and trends when a conflicting record appears in the same time range.
+
 ### Security
 
 - Reject redirects on authenticated Sub2API, Cursor usage and legacy Antigravity requests. Use the final relay address directly.
