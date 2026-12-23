@@ -122,6 +122,33 @@ final class UsageRepositoryTests: XCTestCase {
         XCTAssertEqual(estimate.micros, 8_160_020)
     }
 
+    func testDecision2InvalidRecordDoesNotHideValidInputInSameBucket() throws {
+        let repository = UsageRepository(database: try VibeTokenDatabase.inMemory())
+        let start = try Date("2026-12-23T00:00:00Z", strategy: .iso8601)
+        let end = start.addingTimeInterval(60)
+        let model = "google/gemini-decision-2"
+        let valid = event(key: "valid", session: "decision", model: model, date: start, total: 10_000)
+        let invalid = CodexUsageEvent(
+            idempotencyKey: "invalid", sessionIdentifier: "decision", model: model, occurredAt: end,
+            counters: LocalUsageValue.counters(input: 100, cachedInput: 0, cacheWrite: 0, output: 1, reasoning: 0)
+        )
+        let batch = CodexParseBatch(events: [valid, invalid], nextState: .initial, latestSnapshot: nil)
+        try persist(batch: batch, session: "decision", repository: repository)
+        let overview = try repository.aggregate(source: nil, from: start, through: end)
+        let trend = try repository.trend(
+            source: nil, intervals: [.init(bucketStart: start, rangeStart: start, rangeEnd: end)], granularity: .hourly
+        )
+        XCTAssertEqual(overview.modelSnapshots.count, 1)
+        let bucket = try XCTUnwrap(trend.buckets.first)
+        for rows in [overview.pricingSnapshots, bucket.modelSnapshots] {
+            let estimate = try XCTUnwrap(CostEstimator(catalog: .officialAPI).estimateKnown(for: rows))
+            XCTAssertEqual(estimate.amounts, [MoneyAmount(micros: 1_000, currencyCode: "USD")])
+            XCTAssertEqual(estimate.pricedTokens, 10_000)
+            XCTAssertEqual(estimate.totalTokens, 10_101)
+            XCTAssertFalse(estimate.isComplete)
+        }
+    }
+
     func testPricesIndividualPromptsIncludingCacheInOverviewAndTrend() throws {
         let repository = UsageRepository(database: try VibeTokenDatabase.inMemory())
         // 同一个趋势桶跨越 GPT-5.6 Sol 优惠结束时间，模型列表仍要合成一行。

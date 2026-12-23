@@ -528,6 +528,11 @@ struct UsageRepository: Sendable {
         }.joined(separator: " ")
         return """
             CASE WHEN lower(usage_events.model_id) LIKE '%deepseek-%' THEN substr(usage_events.occurred_at, 1, 13)
+                 -- Decision 2 仅计输入。先隔离冲突记录，避免 SUM 后整组正常请求也失去报价。
+                 WHEN trim(usage_events.model_id) LIKE '%gemini-decision-2'
+                  AND (usage_events.output_tokens > 0 OR usage_events.reasoning_tokens > 0
+                    OR usage_events.cached_input_tokens > 0 OR usage_events.cache_write_tokens > 0)
+                 THEN 'invalid-decision'
                  \(periods) ELSE \(boundaries.count) END
             """
     }
