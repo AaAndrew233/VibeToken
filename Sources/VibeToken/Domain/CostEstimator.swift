@@ -13,6 +13,11 @@ struct CostEstimator: Sendable {
             return nil
         }
 
+        // Decisions API 只产生输入。不能把与其协议冲突的记录标为完整计价。
+        if pricing.canonicalModel == "gemini-decision-2" {
+            guard snapshot.inputTokens > 0, snapshot.outputTokens == 0, snapshot.reasoningTokens == 0,
+                  snapshot.cacheWriteTokens == 0, snapshot.cachedInputTokens == 0 else { return nil }
+        }
         let rate = pricing.rate
         let cachedRate = rate.cachedInputMicrosPerMillion ?? rate.inputMicrosPerMillion
         guard let media = mediaCharges(for: snapshot, pricing: pricing) else { return nil }
@@ -20,7 +25,8 @@ struct CostEstimator: Sendable {
         let longWriteRate: Decimal
         if pricing.canonicalModel.hasPrefix("gpt-"), rate.cacheWriteInputMicrosPerMillion != nil {
             longWriteRate = Decimal(cacheWriteRate) * 2 // 12h
-        } else if pricing.canonicalModel.hasPrefix("claude-") || pricing.canonicalModel.hasPrefix("kimi-") {
+        } else if let model = pricing.canonicalModel.split(separator: "/").last,
+                  model.hasPrefix("claude-") || model.hasPrefix("kimi-k3") {
             longWriteRate = Decimal(rate.inputMicrosPerMillion) * 2 // 1h
         } else {
             longWriteRate = Decimal(cacheWriteRate)

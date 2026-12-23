@@ -36,12 +36,61 @@ enum UsagePricing {
         return (model, result, audio == 0 ? nil : media)
     }
 
-    static func model(_ model: String?, from sources: [String: Any]...) -> String? {
-        guard let model = LocalUsageValue.string(model) else { return nil }
+    private static func isClaude(_ id: String) -> Bool {
+        id.hasPrefix("claude-") || id.hasPrefix("global.anthropic.claude-")
+    }
+
+    // 写入总量已包含 1h 部分；优先使用真实分项，其次才用 Kimi 请求声明的 TTL。
+    static func cacheWrites(_ reported: Int64, usage: [String: Any], request: [String: Any], model: String? = nil)
+        -> (total: Int64, oneHour: Int64) {
+        if let model {
+            guard let id = model.split(separator: "/").last?.lowercased(),
+                  id.hasPrefix("kimi-") || id.hasPrefix("k3.") || isClaude(id) else { return (reported, 0) }
+        }
+        if let split = LocalUsageValue.dictionary(usage["cache_creation"] ?? usage["cacheCreation"]) {
+            let long = LocalUsageValue.count(split["ephemeral_1h_input_tokens"] ?? split["ephemeral1hInputTokens"])
+            let short = LocalUsageValue.count(split["ephemeral_5m_input_tokens"] ?? split["ephemeral5mInputTokens"])
+            if long > 0 || short > 0 { return (max(reported, LocalUsageValue.saturatingAdd(short, long)), long) }
+        }
+        let options = LocalUsageValue.dictionary(usage["prompt_cache_options"] ?? request["prompt_cache_options"]
+                                                 ?? usage["promptCacheOptions"] ?? request["promptCacheOptions"])
+        return (reported, options?["ttl"] as? String == "1h" ? reported : 0)
+    }
+
+    static func responseModel(requested: String?, from sources: [String: Any]...) -> String? {
+        for source in sources {
+            guard let id = LocalUsageValue.string(source["responseModel"] ?? source["response_model"]),
+                  !["unknown", "auto", "<synthetic>"].contains(id.lowercased()) else { continue }
+            // 同一模型的裸响应保留请求线路及档位；实际换模或响应指定线路时不继承。
+            guard let requested, !id.contains("/") else { return id }
+            let original = PricingCatalog.splitTier(requested)
+            let reported = PricingCatalog.splitTier(id)
+            let route = original.base.lowercased().split(separator: "/").suffix(2)
+            let response = reported.base.lowercased()
+            if route.last.map(String.init) != response {
+                guard route.count == 2, let provider = route.first,
+                      let known = PricingCatalog.routeAliases[route.joined(separator: "/")],
+                      PricingCatalog.routeAliases[String(provider) + "/" + response] == known else { return id }
+            }
+            return reported.tier.map { original.base + "-" + $0 } ?? requested
+        }
+        return requested
+    }
+
+    static func model(_ raw: String?, from sources: [String: Any]...) -> String? {
+        guard var model = LocalUsageValue.string(raw) else { return nil }
+        if !model.contains("/"), let provider = sources.lazy.compactMap({
+            LocalUsageValue.string($0["providerID"] ?? $0["providerId"] ?? $0["provider"])
+        }).first {
+            let qualified = provider.lowercased() + "/" + model.lowercased()
+            if PricingCatalog.routeAliases[PricingCatalog.splitTier(qualified).base] != nil {
+                model = qualified
+            }
+        }
         let tier = sources.lazy.compactMap { source in
             LocalUsageValue.string(source["service_tier"]) ?? LocalUsageValue.string(source["serviceTier"])
         }.first?.lowercased()
-        let speed = LocalUsageValue.string(sources.first?["speed"])?.lowercased()
+        let speed = sources.lazy.compactMap { LocalUsageValue.string($0["speed"]) }.first?.lowercased()
         let window = sources.lazy.compactMap { source -> String? in
             guard source["background"] as? Bool == true else { return nil }
             let options = LocalUsageValue.dictionary(source["background_options"])
@@ -57,7 +106,7 @@ enum UsagePricing {
             return base + "-background-" + window
         }
         // Anthropic 的 speed 是实际执行速度，和 Priority 容量、Batch 处理方式不同。
-        if let speed, base.split(separator: "/").last?.lowercased().hasPrefix("claude-") == true,
+        if let speed, let id = base.split(separator: "/").last?.lowercased(), isClaude(id),
            ["standard", "standard_only", "default", "auto"].contains(selected ?? "auto") {
             if speed == "fast" { return base + "-fast" }
             if speed == "standard" { return base }

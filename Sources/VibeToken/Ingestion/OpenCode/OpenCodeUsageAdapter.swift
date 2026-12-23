@@ -220,12 +220,13 @@ actor OpenCodeUsageAdapter: UsageSourceAdapter {
         let output = LocalUsageValue.count(tokens["output"])
         let cache = LocalUsageValue.dictionary(tokens["cache"])
         let cached = LocalUsageValue.count(cache?["read"])
-        let writes = LocalUsageValue.count(cache?["write"])
         let reasoning = LocalUsageValue.count(tokens["reasoning"])
 
         let sessionIdentifier = LocalUsageValue.string(record["sessionID"])
             ?? fallbackSessionIdentifier
         guard let model = LocalUsageValue.string(record["modelID"]) else { return nil }
+        let writes = UsagePricing.cacheWrites(LocalUsageValue.count(cache?["write"]), usage: tokens,
+                                             request: record, model: model)
         let qualified = "opencode/" + model.lowercased()
         let usesConsole = LocalUsageValue.string(record["providerID"])?.lowercased() == "opencode"
             && PricingCatalog.openCodeModelIDs.contains(qualified)
@@ -239,7 +240,8 @@ actor OpenCodeUsageAdapter: UsageSourceAdapter {
             model: UsagePricing.model(usesConsole ? qualified : model, from: tokens, record),
             usage: tokens,
             counters: LocalUsageValue.counters(
-                input: input, cachedInput: cached, cacheWrite: writes, output: output, reasoning: reasoning
+                input: input, cachedInput: cached, cacheWrite: writes.total, output: output,
+                reasoning: reasoning, longCacheWrite: writes.oneHour
             )
         )
         guard priced.counters.totalTokens > 0 else { return nil }

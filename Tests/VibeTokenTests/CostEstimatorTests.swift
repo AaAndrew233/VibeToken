@@ -5,6 +5,98 @@ import XCTest
 final class CostEstimatorTests: XCTestCase {
     private let estimator = CostEstimator(catalog: .officialAPI)
 
+    func testKimiFlashSeparatesCurrenciesAndShortAndLongWrites() throws {
+        let day = try Date("2026-12-23T00:00:00Z", strategy: .iso8601)
+        func row(_ id: String) -> TokenUsageSnapshot {
+            snapshot(model: id, cacheWriteTokens: 2_000_000, longCacheWriteTokens: 1_000_000,
+                     reasoningTokens: 0, recordedAt: day, pricingContext: .long)
+        }
+        let usd = row("k3.2-flash")
+        let cny = row("moonshotai-cn/kimi-k3.2-flash")
+        let total = try XCTUnwrap(estimator.estimateKnown(for: [usd, cny]))
+        XCTAssertEqual(total.amounts, [MoneyAmount(micros: 2_406_000, currencyCode: "USD"),
+                                       MoneyAmount(micros: 16_040_000, currencyCode: "CNY")])
+        XCTAssertTrue(total.isComplete)
+        XCTAssertEqual(total.pricedTokens, 10_000_000)
+        XCTAssertEqual(estimator.estimate(for: row("kimi-code-plan-cn/k3.2-flash"))?.amount, total.amounts.last)
+        XCTAssertEqual(estimator.estimate(for: row("moonshotai/kimi-k3.2-flash"))?.amount, total.amounts.first)
+        XCTAssertNil(estimator.estimate(for: row("kimi-k3.2-flash-batch")))
+        XCTAssertNil(estimator.estimate(for: row("kimi-k3.2-flash-fast")))
+        XCTAssertNil(estimator.catalog.match(model: "k3.2-flash", at: day.addingTimeInterval(-3 * 86400)))
+    }
+
+    func testHyperAndVeniceRatesStayOnTheirRoutesAcrossPromotionEnd() throws {
+        let end = try Date("2026-12-23T20:00:00Z", strategy: .iso8601)
+        let catalog = estimator.catalog
+        let venice = "venice/deepseek-v4-1-flash-1214-unrestricted"
+        XCTAssertNil(catalog.match(model: venice, at: end.addingTimeInterval(-2 * 86400)))
+        XCTAssertEqual(catalog.match(model: venice, at: end.addingTimeInterval(-1))?.rate,
+                       PricingCatalog.rate(75_000, 300_000, 3_750))
+        XCTAssertEqual(catalog.match(model: venice, at: end)?.rate, PricingCatalog.rate(150_000, 600_000, 7_500))
+        XCTAssertNil(catalog.match(model: venice + "-batch", at: end))
+        let rates = [
+            "glm-5.4-economy": PricingCatalog.rate(1_100_000, 3_600_000, 240_000),
+            "glm-5.4": PricingCatalog.rate(1_700_000, 5_000_000, 280_000),
+            "deepseek-v4.1-flash-1214-economy": PricingCatalog.rate(200_000, 750_000, 4_000),
+            "deepseek-v4.1-flash-1214": PricingCatalog.rate(350_000, 1_400_000, 10_000)
+        ]
+        for (id, rate) in rates {
+            XCTAssertEqual(catalog.match(model: "hyper/" + id, at: end)?.rate, rate)
+            XCTAssertNil(catalog.match(model: "hyper/" + id, at: end.addingTimeInterval(-86400)))
+            XCTAssertNotEqual(catalog.match(model: id, at: end)?.rate, rate)
+        }
+        XCTAssertNil(catalog.match(model: "other/glm-5.4-economy", at: end))
+    }
+
+    func testClaude56UsesReportedVersionCacheDurationsAndExplicitFastRoute() throws {
+        let start = try Date("2026-12-21T00:00:00Z", strategy: .iso8601)
+        let catalog = estimator.catalog
+        let opus = PricingCatalog.rate(4_000_000, 20_000_000, 200_000, 5_000_000)
+        let sonnet = PricingCatalog.rate(2_000_000, 10_000_000, 100_000, 2_500_000)
+        for (id, rate) in [("claude-opus-5-6", opus), ("claude-sonnet-5-6", sonnet)] {
+            XCTAssertNil(catalog.match(model: id, at: start.addingTimeInterval(-1)))
+            XCTAssertEqual(catalog.match(model: id, at: start, context: .long)?.rate, rate)
+            XCTAssertEqual(catalog.match(model: "global.anthropic." + id, at: start)?.rate, rate)
+            XCTAssertEqual(catalog.match(model: id + "-batch", at: start)?.rate, rate.scaled(by: 1, over: 2))
+            XCTAssertNil(catalog.match(model: id + "-fast", at: start))
+        }
+        let fast = try XCTUnwrap(UsagePricing.model("claude-opus-5-6", from: ["speed": "fast"],
+                                                    ["provider": "google-vertex-anthropic"]))
+        XCTAssertEqual(catalog.match(model: fast, at: start)?.rate, opus.scaled(by: 2))
+        XCTAssertEqual(estimator.estimate(for: snapshot(model: fast, cacheWriteTokens: 2_000_000,
+            longCacheWriteTokens: 1_000_000, reasoningTokens: 0, recordedAt: start))?.amount.micros, 74_400_000)
+        XCTAssertEqual(catalog.match(model: "claude-opus-5.6", at: start)?.rate, opus)
+        XCTAssertEqual(catalog.match(model: "claude-sonnet-5.6", at: start)?.rate, sonnet)
+        XCTAssertNil(catalog.match(model: "opus", at: start))
+    }
+
+    func testKimiCodeAndGLMVKeepNamedVariantsSeparate() throws {
+        let day = try Date("2026-12-23T00:00:00Z", strategy: .iso8601)
+        let prices = [
+            "kimi-k2.6": PricingCatalog.rate(950_000, 4_000_000, 160_000),
+            "kimi-k2.7-code": PricingCatalog.rate(950_000, 4_000_000, 190_000),
+            "kimi-k2.7-code-highspeed": PricingCatalog.rate(1_900_000, 8_000_000, 380_000),
+            "glm-4.6v": PricingCatalog.rate(300_000, 900_000, 50_000, 0),
+            "glm-4.6v-flashx": PricingCatalog.rate(40_000, 400_000, 4_000, 0),
+            "glm-4.6v-flash": PricingCatalog.rate(0, 0, 0, 0),
+            "glm-4.5v": PricingCatalog.rate(600_000, 1_800_000, 110_000, 0)
+        ]
+        for (id, rate) in prices {
+            XCTAssertEqual(estimator.catalog.match(model: id, at: day)?.rate, rate, id)
+            XCTAssertNil(estimator.catalog.match(model: id + "-priority", at: day))
+        }
+    }
+
+    func testDecision2ChargesOnlyReportedInput() throws {
+        let start = try Date("2026-12-15T00:00:00Z", strategy: .iso8601)
+        let request = snapshot(model: "google/gemini-decision-2", cachedInputTokens: 0, cacheWriteTokens: 0,
+                               outputTokens: 0, reasoningTokens: 0, recordedAt: start)
+        XCTAssertEqual(estimator.estimate(for: request)?.amount.micros, 100_000)
+        XCTAssertNil(estimator.catalog.match(model: "gemini-decision-2", at: start.addingTimeInterval(-1)))
+        XCTAssertNil(estimator.catalog.match(model: "gemini-decision-2-batch", at: start))
+        XCTAssertNil(estimator.estimate(for: snapshot(model: "gemini-decision-2", recordedAt: start)))
+    }
+
     func testOpenCodeRoutesKeepTheirCatalogAndContextBoundaries() throws {
         let date = Date(timeIntervalSince1970: 1_797_379_200)
         let prices: [(String, Int64, Int64, Int64, Int64?)] = [
@@ -684,11 +776,11 @@ final class CostEstimatorTests: XCTestCase {
     }
 
     func testCatalogRetainsOfficialVerificationMetadata() {
-        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-17-v9")
+        XCTAssertEqual(PricingCatalog.officialAPI.version, "official-api-2026-12-23-v10")
         XCTAssertGreaterThanOrEqual(Set(PricingCatalog.officialAPI.sourceURLs).count, 13)
         XCTAssertEqual(
             PricingCatalog.officialAPI.verifiedAt,
-            Date(timeIntervalSince1970: 1_797_465_600)
+            Date(timeIntervalSince1970: 1_797_984_000)
         )
     }
 

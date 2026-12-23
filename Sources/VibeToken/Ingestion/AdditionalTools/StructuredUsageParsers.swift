@@ -240,16 +240,7 @@ extension FileUsageParser {
                   let occurredAt = LocalUsageValue.date(record["time"]) else {
                 return nil
             }
-            let counters = LocalUsageValue.counters(
-                input: saturatingAdd(
-                    LocalUsageValue.count(usage["inputOther"]),
-                    LocalUsageValue.count(usage["inputCacheCreation"])
-                ),
-                cachedInput: LocalUsageValue.count(usage["inputCacheRead"]),
-                cacheWrite: 0,
-                output: LocalUsageValue.count(usage["output"]),
-                reasoning: LocalUsageValue.count(usage["reasoning"])
-            )
+            let counters = kimiCounters(usage, request: record)
             guard counters.totalTokens > 0 else { return nil }
             return LocalUsageEvent(
                 idempotencyKey: "kimi-code:\(fileIdentity):\(offset)",
@@ -261,6 +252,20 @@ extension FileUsageParser {
                 rawSchemaVersion: "kimi-code-usage-record-v1"
             )
         }
+    }
+
+    private static func kimiCounters(_ usage: [String: Any], request: [String: Any]) -> TokenUsageCounters {
+        let reported = LocalUsageValue.count(usage["inputCacheCreation"] ?? usage["input_cache_creation"]
+                                             ?? usage["cache_creation_input_tokens"])
+        let writes = UsagePricing.cacheWrites(reported, usage: usage, request: request)
+        return LocalUsageValue.counters(
+            input: LocalUsageValue.count(usage["inputOther"] ?? usage["input_other"]),
+            cachedInput: LocalUsageValue.count(usage["inputCacheRead"] ?? usage["input_cache_read"]),
+            cacheWrite: writes.total,
+            output: LocalUsageValue.count(usage["output"]),
+            reasoning: LocalUsageValue.count(usage["reasoning"]),
+            longCacheWrite: writes.oneHour
+        )
     }
 
     private static func legacyKimiEvents(
@@ -305,16 +310,7 @@ extension FileUsageParser {
                   let occurredAt = lastTimestamp else {
                 continue
             }
-            let counters = LocalUsageValue.counters(
-                input: saturatingAdd(
-                    LocalUsageValue.count(usage["input_other"]),
-                    LocalUsageValue.count(usage["input_cache_creation"])
-                ),
-                cachedInput: LocalUsageValue.count(usage["input_cache_read"]),
-                cacheWrite: 0,
-                output: LocalUsageValue.count(usage["output"]),
-                reasoning: LocalUsageValue.count(usage["reasoning"])
-            )
+            let counters = kimiCounters(usage, request: payload)
             guard counters.totalTokens > 0 else { continue }
             let messageIdentity = LocalUsageValue.string(payload["message_id"])
             let identity = messageIdentity ?? "\(sessionIdentifier):\(offset)"

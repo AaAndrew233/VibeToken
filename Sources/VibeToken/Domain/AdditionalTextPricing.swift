@@ -5,6 +5,8 @@ enum DeepSeekPricing {
 
     static let schedule: [String: Self] = [
         "deepseek-flash": .direct, "deepseek-v4-pro": .direct,
+        "alibaba/deepseek-v4.1-flash": .direct, "alibaba/deepseek-v4.1-flash-1214": .direct,
+        "alibaba-cn/deepseek-v4.1-flash": .direct, "alibaba-cn/deepseek-v4.1-flash-1214": .direct,
         "deepseek-v4-1-flash-261214": .ark, "deepseek-v4-1-flash-economy-261214": .ark
     ]
 
@@ -34,6 +36,45 @@ enum DeepSeekPricing {
 }
 
 extension PricingCatalog {
+    // 只保留能确定报价的线路，不保存日志中的任意供应商名或地址。
+    static let routeAliases: [String: String] = {
+        let china = "moonshotai-cn/kimi-k3.2-flash"
+        var routes = ["moonshotai-cn/k3.2-flash": china, "kimi-code-plan-cn/k3.2-flash": china,
+                      "kimi-code-plan-cn/kimi-k3.2-flash": china]
+        routes["google-vertex-anthropic/claude-opus-5.6"] = "google-vertex-anthropic/claude-opus-5-6"
+        for rule in providerRules { routes[rule.canonicalModel] = rule.canonicalModel }
+        return routes
+    }()
+
+    static let kimiFlashStart = Date(timeIntervalSince1970: 1_797_811_200) // 2026-12-21 UTC
+    static let providerRules: [ModelPricingRule] = {
+        let snapshot = Date(timeIntervalSince1970: 1_797_350_400)
+        // 百炼不带日期的别名于 12 月 22 日北京时间 10:00 切到 1214，不反推旧版本。
+        let cutover = Date(timeIntervalSince1970: 1_797_904_800)
+        // Hyper 目录没有上架时间，仅从本次核价日开始估算。
+        let hyperStart = Date(timeIntervalSince1970: 1_797_984_000)
+        let venice = "venice/deepseek-v4-1-flash-1214-unrestricted"
+        let veniceStart = Date(timeIntervalSince1970: 1_797_897_600) // 2026-12-22 UTC
+        let veniceEnd = Date(timeIntervalSince1970: 1_798_056_000) // 2026-12-23 20:00 UTC
+        return [
+            claudeRule("google-vertex-anthropic/claude-opus-5-6", opus56Rate, fast: true, from: claude56Start),
+            rule("moonshotai-cn/kimi-k3.2-flash", 2_000_000, 8_000_000, 40_000, cacheWriteInput: 2_000_000,
+                 effectiveFrom: kimiFlashStart, currencyCode: "CNY"),
+            rule("alibaba-cn/deepseek-v4.1-flash", 1_000_000, 4_000_000, 20_000,
+                 effectiveFrom: cutover, currencyCode: "CNY"),
+            rule("alibaba-cn/deepseek-v4.1-flash-1214", 1_000_000, 4_000_000, 20_000,
+                 effectiveFrom: snapshot, currencyCode: "CNY"),
+            rule("alibaba/deepseek-v4.1-flash", 150_000, 600_000, 3_000, effectiveFrom: cutover),
+            rule("alibaba/deepseek-v4.1-flash-1214", 150_000, 600_000, 3_000, effectiveFrom: snapshot),
+            rule("hyper/glm-5.4", 1_700_000, 5_000_000, 280_000, effectiveFrom: hyperStart),
+            rule("hyper/glm-5.4-economy", 1_100_000, 3_600_000, 240_000, effectiveFrom: hyperStart),
+            rule("hyper/deepseek-v4.1-flash-1214", 350_000, 1_400_000, 10_000, effectiveFrom: hyperStart),
+            rule("hyper/deepseek-v4.1-flash-1214-economy", 200_000, 750_000, 4_000, effectiveFrom: hyperStart),
+            rule(venice, 75_000, 300_000, 3_750, effectiveFrom: veniceStart, effectiveUntil: veniceEnd),
+            rule(venice, 150_000, 600_000, 7_500, effectiveFrom: veniceEnd)
+        ]
+    }()
+
     // 国内线路按发布日北京时间零点估算起点，单位为每百万 Token 的微元。
     static func chinaRouteRules() -> [ModelPricingRule] {
         let start = Date(timeIntervalSince1970: 1_797_350_400) // 2026-12-16 00:00 +08
@@ -99,11 +140,16 @@ extension PricingCatalog {
                  tiers: ["priority": rate(450_000, 1_800_000, 90_000)],
                  longContextRate: rate(600_000, 2_400_000, 120_000),
                  longContextTierRates: ["priority": rate(900_000, 3_600_000, 180_000)]),
+            rule("kimi-k3.2-flash", 300_000, 1_200_000, 6_000, cacheWriteInput: 300_000,
+                 effectiveFrom: kimiFlashStart),
             rule("kimi-k3.1-pro", 2_000_000, 10_000_000, 200_000, cacheWriteInput: 2_000_000,
                  tiers: ["batch": rate(1_200_000, 6_000_000, 120_000, 1_200_000)]),
             rule("kimi-k3.1-pro-highspeed", 4_000_000, 20_000_000, 200_000, cacheWriteInput: 4_000_000),
             rule("kimi-k3", 3_000_000, 15_000_000, 300_000, cacheWriteInput: 3_000_000,
                  tiers: ["batch": rate(1_800_000, 9_000_000, 180_000, 1_800_000)]),
+            rule("kimi-k2.7-code", 950_000, 4_000_000, 190_000),
+            rule("kimi-k2.7-code-highspeed", 1_900_000, 8_000_000, 380_000),
+            rule("kimi-k2.6", 950_000, 4_000_000, 160_000),
             // MiMo 海外美元价，缓存写入限时免费。Qwen 使用国际版（新加坡）。
             rule("mimo-v2.6-pro", 435_000, 870_000, 3_600, cacheWriteInput: 0,
                  tiers: ["batch": rate(217_500, 435_000, 1_800, 0)]),
@@ -122,6 +168,11 @@ extension PricingCatalog {
             rule("glm-4.7", 600_000, 2_200_000, 110_000),
             rule("glm-4.7-flashx", 70_000, 400_000, 10_000),
             rule("glm-4.6", 600_000, 2_200_000, 110_000),
+            // Z.ai 视觉模型的缓存写入限时免费，未公布结束日期。
+            rule("glm-4.6v", 300_000, 900_000, 50_000, cacheWriteInput: 0),
+            rule("glm-4.6v-flashx", 40_000, 400_000, 4_000, cacheWriteInput: 0),
+            rule("glm-4.6v-flash", 0, 0, 0, cacheWriteInput: 0),
+            rule("glm-4.5v", 600_000, 1_800_000, 110_000, cacheWriteInput: 0),
             rule("glm-4.5", 600_000, 2_200_000, 110_000),
             rule("glm-4.5-x", 2_200_000, 8_900_000, 450_000),
             rule("glm-4.5-air", 200_000, 1_100_000, 30_000),

@@ -78,6 +78,15 @@ extension FileUsageParser {
                     ?? LocalUsageValue.date(message["timestamp"]) else {
                 return nil
             }
+            let requested = LocalUsageValue.string(message["model"]) ?? LocalUsageValue.string(record["model"])
+            let model = UsagePricing.model(
+                UsagePricing.responseModel(requested: requested, from: message, record),
+                from: usage, message, record
+            )
+            let writes = UsagePricing.cacheWrites(
+                firstCount(usage, keys: ["cacheWrite", "cache_write", "cache_creation_input_tokens"]),
+                usage: usage, request: message, model: model
+            )
             let counters = LocalUsageValue.counters(
                 input: firstCount(
                     usage,
@@ -87,10 +96,7 @@ extension FileUsageParser {
                     usage,
                     keys: ["cacheRead", "cache_read", "cache_read_input_tokens"]
                 ),
-                cacheWrite: firstCount(
-                    usage,
-                    keys: ["cacheWrite", "cache_write", "cache_creation_input_tokens"]
-                ),
+                cacheWrite: writes.total,
                 output: firstCount(
                     usage,
                     keys: ["output", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"]
@@ -98,13 +104,11 @@ extension FileUsageParser {
                 reasoning: firstCount(
                     usage,
                     keys: ["reasoning", "reasoningTokens", "reasoning_tokens"]
-                )
+                ),
+                longCacheWrite: writes.oneHour
             )
             guard counters.totalTokens > 0 else { return nil }
-            let priced = UsagePricing.arkUsage(model: UsagePricing.model(
-                LocalUsageValue.string(message["model"]) ?? LocalUsageValue.string(record["model"]),
-                from: usage, message, record
-            ), usage: usage, counters: counters)
+            let priced = UsagePricing.arkUsage(model: model, usage: usage, counters: counters)
             let identity = LocalUsageValue.string(record["id"])
                 ?? LocalUsageValue.string(message["id"])
                 ?? String(offset)

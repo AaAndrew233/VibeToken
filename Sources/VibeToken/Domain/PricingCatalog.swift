@@ -86,6 +86,9 @@ struct PricingCatalog: Sendable {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if openCodeModelIDs.contains(trimmed) { return trimmed }
         guard let separator = trimmed.lastIndex(of: "/") else { return trimmed }
+        let base = splitTier(trimmed).base
+        let routeID = trimmed[..<separator].lastIndex(of: "/").map { String(base[base.index(after: $0)...]) } ?? base
+        if let route = routeAliases[routeID] { return route + trimmed.dropFirst(base.count) }
         // 万擎是百炼的独立报价线路。即使有外层 provider 或服务档位，也不能按裸 ID 回退到直连价。
         if let route = trimmed.range(of: "vanchin/", options: .backwards),
            route.lowerBound == trimmed.startIndex || trimmed[trimmed.index(before: route.lowerBound)] == "/" {
@@ -101,27 +104,38 @@ extension PricingCatalog {
     // 只标注日期的价格变更按 UTC 零点估算，生效区间左闭右开。
     private static let solPromotionStart = Date(timeIntervalSince1970: 1_787_270_400) // 2026-08-21
     private static let solPromotionEnd = Date(timeIntervalSince1970: 1_795_996_800) // 2026-11-30
+    static let claude56Start = Date(timeIntervalSince1970: 1_797_811_200) // 2026-12-21
+    static let opus56Rate = rate(4_000_000, 20_000_000, 200_000, 5_000_000)
 
     static let officialAPI = PricingCatalog(
-        version: "official-api-2026-12-17-v9",
-        verifiedAt: Date(timeIntervalSince1970: 1_797_465_600),
+        version: "official-api-2026-12-23-v10",
+        verifiedAt: Date(timeIntervalSince1970: 1_797_984_000),
         sourceURLs: [
             "https://developers.openai.com/api/docs/pricing/",
             "https://developers.openai.com/api/docs/guides/background/",
             "https://platform.claude.com/docs/en/about-claude/pricing",
             "https://platform.claude.com/docs/en/build-with-claude/fast-mode",
+            "https://platform.claude.com/docs/en/models/overview",
+            "https://docs.cloud.google.com/gemini/platform/models/partner-models/claude/opus-5-6",
             "https://aistudio.google.com/docs/pricing",
             "https://aistudio.google.com/docs/live-api/live-interactions",
             "https://aistudio.google.com/api-reference/interactions-api",
             "https://antigravity.google/docs/cli/headless/",
             "https://opencode.ai/docs/console/models/",
+            "https://hyper.charm.land/v1/models",
+            "https://docs.venice.ai/changelog",
+            "https://venice.ai/models/deepseek-v4-1-flash-1214-unrestricted",
             "https://docs.grok.com/developers/pricing",
             "https://api-docs.deepseek.com/quick_start/pricing/",
             "https://platform.minimax.io/docs/pricing/overview",
             "https://platform.kimi.ai/docs/pricing/chat",
+            "https://www.kimi.com/en/blog/kimi-k3-2-flash",
+            "https://www.kimi.com/resources/kimi-k3-2-flash-pricing",
+            "https://platform.kimi.ai/docs/guide/context-caching",
             "https://mimo.mi.com/docs/en-US/price/pay-as-you-go.md",
             "https://docs.z.ai/guides/overview/pricing",
             "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+            "https://www.alibabacloud.com/help/en/model-studio/deepseek-v4-1-flash",
             "https://help.aliyun.com/zh/model-studio/model-pricing",
             "https://help.aliyun.com/zh/model-studio/context-cache",
             "https://help.aliyun.com/zh/model-studio/newly-released-models",
@@ -318,7 +332,9 @@ extension PricingCatalog {
             rule("gpt-4o-mini", 150_000, 600_000, 75_000, tiers: openAITiers(
                 fast: rate(250_000, 1_000_000, 125_000), batch: rate(75_000, 300_000, nil))),
 
-            // Anthropic. These entries use the 5-minute write price; logs merge cache TTLs.
+            // Anthropic. The base write price is for 5 minutes; CostEstimator prices 1h writes separately.
+            claudeRule("claude-opus-5-6", opus56Rate, from: claude56Start),
+            claudeRule("claude-sonnet-5-6", rate(2_000_000, 10_000_000, 100_000, 2_500_000), from: claude56Start),
             claudeRule("claude-fable-5-2", rate(8_000_000, 40_000_000, 200_000, 10_000_000), fast: true),
             claudeRule("claude-mythos-5-2", rate(8_000_000, 40_000_000, 200_000, 10_000_000), fast: true),
             claudeRule("claude-fable-5-1", rate(10_000_000, 50_000_000, 250_000, 12_500_000)),
@@ -344,7 +360,7 @@ extension PricingCatalog {
             claudeRule("claude-sonnet-4", rate(3_000_000, 15_000_000, 300_000, 3_750_000)),
             claudeRule("claude-haiku-4-5", rate(1_000_000, 5_000_000, 100_000, 1_250_000)),
             claudeRule("claude-haiku-3-5", rate(800_000, 4_000_000, 80_000, 1_000_000))
-        ] + geminiRules() + additionalTextRules() + openCodeRules + chinaRouteRules(),
+        ] + geminiRules() + additionalTextRules() + openCodeRules + chinaRouteRules() + providerRules,
         aliases: [
             "gpt-6": "gpt-6-astra",
             "gpt-5.4-2026-03-05": "gpt-5.4",
@@ -360,6 +376,10 @@ extension PricingCatalog {
             "claude-mythos-5.2": "claude-mythos-5-2",
             "claude-fable-5.1": "claude-fable-5-1",
             "claude-mythos-5.1": "claude-mythos-5-1",
+            "claude-opus-5.6": "claude-opus-5-6",
+            "claude-sonnet-5.6": "claude-sonnet-5-6",
+            "global.anthropic.claude-opus-5-6": "claude-opus-5-6",
+            "global.anthropic.claude-sonnet-5-6": "claude-sonnet-5-6",
             "claude-opus-5.5": "claude-opus-5-5",
             "claude-sonnet-5.5": "claude-sonnet-5-5",
             "claude-haiku-5.5": "claude-haiku-5-5",
@@ -397,6 +417,7 @@ extension PricingCatalog {
             "gemini-2.0-flash": "gemini-2-0-flash",
             "gemini-2.0-flash-lite": "gemini-2-0-flash-lite",
             "deepseek-v4-flash": "deepseek-flash",
+            "k3.2-flash": "kimi-k3.2-flash",
             "deepseek-v4-flash-vision-exp": "deepseek-flash",
             "deepseek-v4.1-flash-1214": "deepseek-flash",
             "deepseek-v4-pro-0813": "deepseek-v4-pro",
@@ -453,8 +474,9 @@ extension PricingCatalog {
         )
     }
 
-    private static func claudeRule(
-        _ model: String, _ standard: TokenPriceRate, long: TokenPriceRate? = nil, fast: Bool = false
+    static func claudeRule(
+        _ model: String, _ standard: TokenPriceRate, long: TokenPriceRate? = nil, fast: Bool = false,
+        from: Date? = nil
     ) -> ModelPricingRule {
         // Batch 和 Fast 的倍数同样适用于缓存读写。
         var tiers = ["batch": standard.scaled(by: 1, over: 2)]
@@ -465,7 +487,7 @@ extension PricingCatalog {
             longContextRate: long,
             tierRates: tiers,
             longContextTierRates: long.map { ["batch": $0.scaled(by: 1, over: 2)] } ?? [:],
-            effectiveFrom: nil,
+            effectiveFrom: from,
             effectiveUntil: nil
         )
     }
@@ -556,6 +578,7 @@ private extension PricingCatalog {
                          "flex": rate(150_000, 1_250_000, 20_000),
                          "priority": rate(540_000, 4_500_000, 50_000)]
         var rules = [
+            rule("gemini-decision-2", 100_000, 0, nil, effectiveFrom: Date(timeIntervalSince1970: 1_797_292_800)),
             rule("gemini-live-1", 750_000, 4_500_000, 37_500, effectiveFrom: liveStart),
             rule("gemini-live-duplex-1", 1_500_000, 7_500_000, 75_000, effectiveFrom: liveStart),
             rule("gemini-3-5-flash", 1_500_000, 9_000_000, 150_000, effectiveUntil: october),

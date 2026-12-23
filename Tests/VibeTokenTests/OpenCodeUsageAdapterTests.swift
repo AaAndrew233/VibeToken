@@ -4,6 +4,57 @@ import XCTest
 @testable import VibeToken
 
 final class OpenCodeUsageAdapterTests: XCTestCase {
+    func testClaudeGlobalAndVertexRecognizeOuterSpeedAndCacheDurations() throws {
+        func event(_ provider: String, _ model: String) throws -> LocalUsageEvent {
+            let record = """
+                {"time":{"created":1797987600000},"providerID":"\(provider)","modelID":"\(model)","speed":"fast",
+                 "tokens":{"input":10,"output":5,"cache":{"write":3},"cache_creation":{"ephemeral_1h_input_tokens":3}}}
+                """
+            return try XCTUnwrap(OpenCodeUsageAdapter.event(
+                fromJSONData: Data(record.utf8), fallbackSessionIdentifier: "test", fallbackMessageIdentifier: nil
+            ))
+        }
+        let global = try event("bedrock", "global.anthropic.claude-opus-5-6")
+        XCTAssertEqual(global.counters.longCacheWriteTokens, 3)
+        XCTAssertNil(PricingCatalog.officialAPI.match(model: try XCTUnwrap(global.model), at: global.occurredAt))
+        let vertex = try event("google-vertex-anthropic", "claude-opus-5.6")
+        XCTAssertEqual(vertex.counters.longCacheWriteTokens, 3)
+        let price = PricingCatalog.officialAPI.match(model: try XCTUnwrap(vertex.model), at: vertex.occurredAt)
+        XCTAssertEqual(price?.rate.inputMicrosPerMillion, 8_000_000)
+    }
+
+    func testBailianFlashPreservesProviderCurrencyAndPeakHours() throws {
+        func event(_ provider: String) throws -> LocalUsageEvent {
+            let record = """
+                {"time":{"created":1797987600000},"providerID":"\(provider)","modelID":"deepseek-v4.1-flash",
+                 "tokens":{"input":10,"output":5,"cache":{"read":4}}}
+                """
+            return try XCTUnwrap(OpenCodeUsageAdapter.event(
+                fromJSONData: Data(record.utf8), fallbackSessionIdentifier: "test", fallbackMessageIdentifier: nil
+            ))
+        }
+        let catalog = PricingCatalog.officialAPI
+        let cutover = try Date("2026-12-22T02:00:00Z", strategy: .iso8601)
+        for (provider, currency, rate) in [
+            ("alibaba-cn", "CNY", PricingCatalog.rate(1_000_000, 4_000_000, 20_000)),
+            ("alibaba", "USD", PricingCatalog.rate(150_000, 600_000, 3_000))
+        ] {
+            let row = try event(provider)
+            let id = try XCTUnwrap(row.model)
+            XCTAssertEqual(catalog.match(model: id, at: row.occurredAt)?.currencyCode, currency)
+            XCTAssertEqual(catalog.match(model: id, at: row.occurredAt)?.rate, rate.scaled(by: 2))
+            XCTAssertEqual(catalog.match(model: id, at: row.occurredAt.addingTimeInterval(-1))?.rate, rate)
+            XCTAssertNil(catalog.match(model: id, at: cutover.addingTimeInterval(-1)))
+            XCTAssertEqual(catalog.match(model: id, at: cutover)?.rate, rate.scaled(by: 2))
+            XCTAssertEqual(catalog.match(model: id + "-1214", at: cutover)?.currencyCode, currency)
+            XCTAssertNil(catalog.match(model: id + "-1017", at: cutover))
+            XCTAssertNil(catalog.match(model: id + "-fast", at: cutover))
+        }
+        XCTAssertNil(catalog.match(model: try XCTUnwrap(event("other").model), at: cutover))
+        XCTAssertEqual(catalog.match(model: try XCTUnwrap(event("opencode").model), at: cutover)?.rate,
+                       PricingCatalog.rate(120_000, 480_000, 2_400))
+    }
+
     func testConsoleProviderAcceptsArkRawUsageBeforeCheckingTotals() throws {
         let record = """
             {"time":{"created":1797379200000},"modelID":"doubao-seed-2-2-turbo-261215","tokens":{

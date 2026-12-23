@@ -4,6 +4,89 @@ import XCTest
 @testable import VibeToken
 
 final class AdditionalToolsUsageAdapterTests: XCTestCase {
+    func testKimiWireKeepsWritesOutOfInputAcrossBothFormats() throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        func parse(_ path: String, _ lines: String) throws -> [LocalUsageEvent] {
+            let file = home.appendingPathComponent(path)
+            try write(lines + "\n", to: file)
+            return try FileUsageParser.kimiEvents(fileURL: file, roots: [],
+                                                 configuration: makeTestConfiguration(dataRoot: home),
+                                                 homeDirectory: home)
+        }
+        let current = try parse("fixture/agents/main/wire.jsonl", """
+            {"type":"usage.record","model":"k3.2-flash","provider":"kimi-code-plan-cn","time":"2026-12-23T00:00:00Z","prompt_cache_options":{"ttl":"1h"},"usage":{"inputOther":10,"inputCacheCreation":7,"inputCacheRead":2,"output":5}}
+            {"type":"usage.record","model":"k3.2-flash","time":"2026-12-23T00:01:00Z","usage":{"inputOther":10,"inputCacheCreation":7,"inputCacheRead":2,"output":5}}
+            """)
+        XCTAssertEqual(current.count, 2)
+        let first = try XCTUnwrap(current.first)
+        XCTAssertEqual(first.counters.totalTokens, 24)
+        XCTAssertEqual(first.counters.inputTokens, 10)
+        XCTAssertEqual(first.counters.cacheWriteTokens, 7)
+        XCTAssertEqual(first.counters.longCacheWriteTokens, 7)
+        XCTAssertEqual(current.last?.counters.longCacheWriteTokens, 0)
+        XCTAssertEqual(PricingCatalog.officialAPI.match(model: try XCTUnwrap(first.model), at: first.occurredAt)?.currencyCode, "CNY")
+        let legacy = try parse("legacy/wire.jsonl", """
+            {"timestamp":"2026-12-23T00:01:00Z","type":"StatusUpdate","payload":{"model":"kimi-k3","token_usage":{"input_other":10,"input_cache_creation":7,"input_cache_read":2,"output":5,"cache_creation":{"ephemeral_5m_input_tokens":4,"ephemeral_1h_input_tokens":3}}}}
+            """)
+        let counters = try XCTUnwrap(legacy.first?.counters)
+        XCTAssertEqual(counters.inputTokens, 10)
+        XCTAssertEqual(counters.cacheWriteTokens, 7)
+        XCTAssertEqual(counters.longCacheWriteTokens, 3)
+        XCTAssertEqual(counters.totalTokens, 24)
+    }
+
+    func testOpenClawAndOpenCodeKeepSplitWritesAndReportedModel() throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let url = home.appendingPathComponent("example.jsonl")
+        try write("""
+            {"type":"message","timestamp":"2026-12-23T00:02:00Z","message":{"role":"assistant","model":"auto","responseModel":"k3.2-flash","provider":"moonshotai-cn","usage":{"input":12,"cacheRead":3,"cacheWrite":7,"cache_creation":{"ephemeral_1h_input_tokens":4,"ephemeral_5m_input_tokens":3}}}}
+            {"type":"message","timestamp":"2026-12-23T00:03:00Z","message":{"role":"assistant","model":"opus","response_model":"claude-opus-5-6","usage":{"input":9,"output":2}}}
+
+            """, to: url)
+        let rows = try FileUsageParser.openClawEvents(fileURL: url, configuration: makeTestConfiguration(dataRoot: home))
+        XCTAssertEqual(rows.map(\.model), ["moonshotai-cn/k3.2-flash", "claude-opus-5-6"])
+        XCTAssertEqual(rows.first?.counters.longCacheWriteTokens, 4)
+        XCTAssertEqual(rows.first?.counters.totalTokens, 22)
+        let data = """
+            {"time":{"created":1797987600000},"modelID":"kimi-k3.2-flash","prompt_cache_options":{"ttl":"1h"},
+             "tokens":{"input":12,"cache":{"write":7,"read":3}}}
+            """
+        let row = try XCTUnwrap(OpenCodeUsageAdapter.event(
+            fromJSONData: Data(data.utf8), fallbackSessionIdentifier: "test", fallbackMessageIdentifier: nil
+        ))
+        XCTAssertEqual(row.counters.longCacheWriteTokens, 7)
+        XCTAssertEqual(row.counters.totalTokens, 22)
+    }
+
+    func testOpenClawPreservesSameModelRouteAndTierButNotAcrossReroutes() throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let url = home.appendingPathComponent("routing.jsonl")
+        let requests = [
+            ("relay/moonshotai-cn/kimi-k3.2-flash", "kimi-k3.2-flash"),
+            ("gpt-6.3-astra-fast", "gpt-6.3-astra"),
+            ("gpt-6.3-astra-fast", "claude-opus-5-6"),
+            ("gpt-6.3-astra-fast", "gpt-6.3-astra-batch"),
+            ("claude-sonnet-5-5", "unknown"),
+            ("kimi-code-plan-cn/k3.2-flash", "kimi-k3.2-flash"),
+            ("relay/moonshotai-cn/kimi-k3.2-flash", "k3.2-flash"),
+            ("moonshotai-cn/kimi-k3.2-flash", "kimi-k3.1-pro")
+        ]
+        let lines = requests.map { model, response in
+            #"{"type":"message","timestamp":"2026-12-23T00:03:00Z","message":{"role":"assistant","model":"\#(model)","responseModel":"\#(response)","usage":{"input":8}}}"#
+        }
+        try write(lines.joined(separator: "\n") + "\n", to: url)
+        let rows = try FileUsageParser.openClawEvents(fileURL: url, configuration: makeTestConfiguration(dataRoot: home))
+        XCTAssertEqual(rows.map(\.model), [requests[0].0, requests[1].0, requests[2].1, requests[3].1,
+                                         requests[4].0, requests[5].0, requests[6].0, requests[7].1])
+        let currencies = try rows.map { row in
+            PricingCatalog.officialAPI.match(model: try XCTUnwrap(row.model), at: row.occurredAt)?.currencyCode
+        }
+        XCTAssertEqual(currencies, ["CNY", "USD", "USD", "USD", "USD", "CNY", "CNY", "USD"])
+    }
+
     func testTierUsesAntigravityResponseModelBeforeDisplayName() throws {
         func event(display: String, response: String) throws -> LocalUsageEvent {
             let usage: [String: Any] = ["inputTokens": 10, "outputTokens": 5, "serviceTier": "priority"]
